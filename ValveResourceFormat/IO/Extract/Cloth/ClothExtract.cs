@@ -242,7 +242,9 @@ internal sealed partial class ClothExtract(Model? model, PhysAggregateData? phys
             AddClothAntiTunnelGroup(softbodyChildren, cloth, shapeNames, [.. antiTunnelCloth]);
         }
 
-        AddClothEffects(softbodyChildren, cloth, AvailableVertexMaps(cloth, effectChains));
+        var availableMaps = AvailableVertexMaps(cloth, effectChains);
+        AddEffectVertexMaps(softbodyChildren, cloth, availableMaps, ProxyVertexMapNames());
+        AddClothEffects(softbodyChildren, cloth, availableMaps);
         AddShapeParentDefaultClothNodes(softbodyChildren, cloth);
         rootChildren.Add(softbody);
         AddClothAntiTunnelProbes(rootChildren, cloth, proxyNodeNames);

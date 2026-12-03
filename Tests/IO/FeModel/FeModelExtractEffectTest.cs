@@ -157,6 +157,80 @@ namespace Tests.IO
         }
 
         /// <summary>
+        /// A selection an effect names that no chain joint declares, as in imported cloth, is declared as a container
+        /// listing the nodes it covers at their weights, without generated nodes, so the effect keeps its selection.
+        /// </summary>
+        [Test]
+        public async Task AnEffectSelectionNothingDeclaresGetsAVertexMap()
+        {
+            var cloth = EffectOnSelection();
+            var availableMaps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "fish_map" };
+            var children = KVObject.Array();
+
+            ClothExtract.AddEffectVertexMaps(children, cloth, availableMaps, new HashSet<string>());
+            ClothExtract.AddClothEffects(children, cloth, availableMaps);
+
+            var nodes = children.Select(static child => child.Value).ToArray();
+            var members = nodes[0].GetSubCollection("data").GetSubCollection("nodes");
+
+            using (Assert.Multiple())
+            {
+                await Assert.That(nodes.Length).IsEqualTo(2);
+                await Assert.That(nodes[0].GetStringProperty("_class")).IsEqualTo("ClothVertexMap");
+                await Assert.That(nodes[0].GetStringProperty("name")).IsEqualTo("fish_map");
+                await Assert.That(members.Select(static member => member.Key).ToArray())
+                    .IsEquivalentTo(FishMapMembers, StringComparer.Ordinal, CollectionOrdering.Matching);
+                await Assert.That(members.GetBooleanProperty("fish_1")).IsTrue();
+                await Assert.That(members.GetSubCollection("fish_2").GetFloatProperty("weight")).IsEqualTo(128f / 255f).Within(1e-5f);
+                await Assert.That(nodes[1].GetStringProperty("vertex_map")).IsEqualTo("fish_map");
+            }
+        }
+
+        /// <summary>
+        /// A selection a proxy mesh or the declared nodes already declare, or one the export does not keep on the effect,
+        /// gets no other declaration.
+        /// </summary>
+        [Test]
+        public async Task AnEffectSelectionDeclaredElsewhereOrNotKeptGetsNoVertexMap()
+        {
+            var cloth = EffectOnSelection();
+            var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "fish_map" };
+
+            var fromProxy = KVObject.Array();
+            ClothExtract.AddEffectVertexMaps(fromProxy, cloth, available, available);
+
+            var (declared, _) = KVHelpers.MakeListNode("ClothVertexMap");
+            declared.Add("name", "fish_map");
+            var fromTree = KVObject.Array();
+            fromTree.Add(declared);
+            ClothExtract.AddEffectVertexMaps(fromTree, cloth, available, new HashSet<string>());
+
+            var notKept = KVObject.Array();
+            ClothExtract.AddEffectVertexMaps(notKept, cloth, new HashSet<string>(), new HashSet<string>());
+
+            using (Assert.Multiple())
+            {
+                await Assert.That(fromProxy.Count).IsEqualTo(0);
+                await Assert.That(fromTree.Count).IsEqualTo(1);
+                await Assert.That(notKept.Count).IsEqualTo(0);
+            }
+        }
+
+        private static readonly string[] FishMapMembers = ["fish_1", "fish_2"];
+
+        // A stiffen effect on a selection over two cloth nodes, at full and half weight, and a generated one
+        private static ClothReconstruction EffectOnSelection() => new FeModelBuilder
+        {
+            Names = ["root", "fish_1", "fish_2", "$cc_fish_2_0"],
+            StaticNodes = 1,
+            Parents = [-1, 0, 1, 2],
+            Positions = [new(0f, 0f, 0f), new(0f, 0f, -10f), new(0f, 0f, -20f), new(0f, 2f, -20f)],
+            VertexMaps = [VertexMap("fish_map", 77, 0, 1, 3)],
+            VertexMapValues = [255, 128, 255],
+            Effects = [Effect("fish_stiff", 1, 3, Object(("Stiffness", 2f), ("VertexMap", 77)))],
+        }.Reconstruct();
+
+        /// <summary>
         /// An effect recording a <c>Node</c> is declared under the static ClothNode rooted on that bone, with its
         /// <c>strength</c> and <c>angles</c>; an effect with no <c>Node</c> stays at the top level.
         /// </summary>

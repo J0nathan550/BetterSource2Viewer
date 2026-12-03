@@ -99,6 +99,87 @@ internal sealed partial class ClothExtract
     }
 
     /// <summary>
+    /// Declares a <c>ClothVertexMap</c> for each selection an effect names that the export keeps on the effect, but
+    /// that nothing else in <paramref name="softbodyChildren"/> or in the proxy meshes declares. That happens when the
+    /// joints that carry the selection are not written as chain joints, such as in imported cloth, and the compiler
+    /// rejects an effect naming an undeclared selection.
+    /// </summary>
+    /// <param name="softbodyChildren">The phase's softbody children, which the declarations are added to.</param>
+    /// <param name="cloth">The cloth whose effects and selections are declared.</param>
+    /// <param name="availableMaps">The selections effects may name, see <see cref="AvailableVertexMaps"/>.</param>
+    /// <param name="proxyMaps">The selections the proxy meshes declare.</param>
+    internal static void AddEffectVertexMaps(KVObject softbodyChildren, ClothReconstruction cloth, IReadOnlySet<string> availableMaps,
+        IReadOnlySet<string> proxyMaps)
+    {
+        var declaredMaps = new HashSet<string>(proxyMaps, StringComparer.OrdinalIgnoreCase);
+        CollectDeclaredVertexMaps(softbodyChildren, declaredMaps);
+
+        foreach (var effect in cloth.Fe.Effects)
+        {
+            if (effect.Params is null || !effect.Params.ContainsKey("VertexMap"))
+            {
+                continue;
+            }
+
+            var mapHash = unchecked((uint)effect.Params.GetInt32Property("VertexMap"));
+            FeModelIndex.VertexMap? namedMap = null;
+            foreach (var candidate in cloth.VertexMaps)
+            {
+                if (candidate.NameHash == mapHash)
+                {
+                    namedMap = candidate;
+                    break;
+                }
+            }
+
+            if (namedMap is not { } map || !availableMaps.Contains(map.Name) || declaredMaps.Contains(map.Name))
+            {
+                continue;
+            }
+
+            var members = KVObject.Collection();
+            var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (var node = map.VertexBase; node < map.VertexBase + map.VertexCount && node < cloth.Fe.CtrlName.Length; node++)
+            {
+                var name = cloth.Fe.CtrlName[node];
+                var weight = map.WeightOf(node);
+
+                if (weight <= 0f || name.StartsWith('$', StringComparison.Ordinal) || !listed.Add(name))
+                {
+                    continue;
+                }
+
+                AddNodeTableMember(members, name, weight);
+            }
+
+            if (listed.Count == 0)
+            {
+                continue;
+            }
+
+            softbodyChildren.Add(MakeClothVertexMap(cloth, map.Name, members).Node);
+            declaredMaps.Add(map.Name);
+        }
+    }
+
+    /// <summary>The names of the selections the proxy meshes declare.</summary>
+    private HashSet<string> ProxyVertexMapNames()
+    {
+        var maps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (_, _, proxy) in ProxyMeshes)
+        {
+            foreach (var (mapName, _) in proxy.VertexMaps)
+            {
+                maps.Add(mapName);
+            }
+        }
+
+        return maps;
+    }
+
+    /// <summary>
     /// Declares every effect the export can recreate. An effect whose <c>Node</c> parameter names a control bone is
     /// declared under a static <c>ClothNode</c> on that bone, and its angles are expressed in that node's frame.
     /// </summary>
@@ -258,15 +339,7 @@ internal sealed partial class ClothExtract
     /// <summary>The bare names of the vertex maps painted into a proxy mesh or named by a chain joint.</summary>
     private HashSet<string> AvailableVertexMaps(ClothReconstruction cloth, List<BoneChain> chains)
     {
-        var maps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (_, _, proxy) in ProxyMeshes)
-        {
-            foreach (var (mapName, _) in proxy.VertexMaps)
-            {
-                maps.Add(mapName);
-            }
-        }
+        var maps = ProxyVertexMapNames();
 
         foreach (var joint in chains.SelectMany(static chain => chain.Joints))
         {
