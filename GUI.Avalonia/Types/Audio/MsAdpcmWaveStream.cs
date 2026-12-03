@@ -96,7 +96,7 @@ internal sealed class MsAdpcmWaveStream : WaveStream
 
         for (var c = 0; c < channels; c++)
         {
-            var predictor = Math.Min((int)data[offset++], DefaultCoefficient1.Length - 1);
+            var predictor = Math.Min(data[offset++], DefaultCoefficient1.Length - 1);
             coefficient1[c] = DefaultCoefficient1[predictor];
             coefficient2[c] = DefaultCoefficient2[predictor];
         }

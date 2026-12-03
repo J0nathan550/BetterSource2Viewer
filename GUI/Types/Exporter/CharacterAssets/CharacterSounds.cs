@@ -270,7 +270,7 @@ namespace GUI.Types.Exporter.CharacterAssets
 
             // Every voice has its own criteria, the hero's own lines require none of them
             var anyVoiceCriteria = customCriteria
-                .Where(static pair => !pair.Value.StartsWith('!'))
+                .Where(static pair => !pair.Value.StartsWith('!', StringComparison.Ordinal))
                 .Select(static pair => pair.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -384,7 +384,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         /// </summary>
         private static string GetPersonaKey(string key)
         {
-            var separator = key.LastIndexOf('_');
+            var separator = key.LastIndexOf('_', StringComparison.Ordinal);
 
             return separator > 0 ? $"{key[..separator]}_persona{key[separator..]}" : key;
         }
@@ -401,7 +401,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             var anyVoiceCriteria = customCriteria
-                .Where(static pair => !pair.Value.StartsWith('!'))
+                .Where(static pair => !pair.Value.StartsWith('!', StringComparison.Ordinal))
                 .Select(static pair => pair.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

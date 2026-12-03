@@ -96,6 +96,7 @@ namespace GUI.Forms
         /// <summary>The addon's game folder, which gets the compiled icons.</summary>
         public string? GameFolder => gameFolderTextBox.Text.Trim() is { Length: > 0 } folder ? folder : null;
 
+#pragma warning disable WFO2000 // Every read builds new options on purpose
         public CharacterExportOptions Options => new()
         {
             OnlyWhatChanges = isRecommended,
@@ -141,6 +142,7 @@ namespace GUI.Forms
                 v => new ItemRecolorOption(v.Value),
                 StringComparer.OrdinalIgnoreCase),
         };
+#pragma warning restore WFO2000
 
         public CharacterSelectForm(ItemsGameCatalog catalog, VrfGuiContext guiContext, Package package)
         {
@@ -681,8 +683,7 @@ namespace GUI.Forms
             portraitsCheckBox.Checked = options.Portraits;
         }
 
-        private CheckBox[] ExportCheckBoxes =>
-        [
+        private CheckBox[] ExportCheckBoxes => [
             heroModelCheckBox, itemModelsCheckBox, pedestalCheckBox, itemParticlesCheckBox, heroParticlesCheckBox, iconsCheckBox,
             itemSoundsCheckBox, heroSoundsCheckBox, heroVoiceCheckBox, includeAudioCheckBox, soundsCheckBox, replaceDefaultsCheckBox,
             replaceSharedParticlesCheckBox, materialsCheckBox, mergeWearablesCheckBox, renameModelsCheckBox, animatePartsCheckBox,
@@ -2553,16 +2554,21 @@ namespace GUI.Forms
 
             void AddGroup(string text, string toolTipText)
             {
+                groupFont ??= new Font(Font, FontStyle.Bold);
+
                 var label = new Label
                 {
                     AutoSize = true,
                     Text = text,
-                    Font = groupFont ??= new Font(Font, FontStyle.Bold),
+                    Font = groupFont,
                     Margin = new Padding(3, 8, 3, 3),
                 };
 
+                var row = soundsTable.RowCount++;
+                soundsTable.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                soundsTable.Controls.Add(label, 0, row);
+                soundsTable.SetColumnSpan(label, 2);
                 toolTip.SetToolTip(label, toolTipText);
-                AddFullRow(label);
             }
 
             ComboBox AddRow(string text, string toolTipText, IEnumerable<object> choices)

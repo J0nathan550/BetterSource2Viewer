@@ -343,6 +343,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         /// mirrors, the rest over the ones left in slot order. Those still left would show on the persona, so they get
         /// hidden. Null without the persona.
         /// </summary>
+#pragma warning disable WFO2000 // Built from the loadout on each read on purpose
         public PersonaModelTargets? PersonaModels
         {
             get
@@ -387,6 +388,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 return new PersonaModelTargets(targets, [.. free.Select(static slot => slot.Model)]);
             }
         }
+#pragma warning restore WFO2000
 
         /// <summary>
         /// Whether items of the slot are worn on the hero's body, see <see cref="HeroSlot.WornByHero"/>.

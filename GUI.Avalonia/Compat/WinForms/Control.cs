@@ -101,6 +101,28 @@ public abstract class Control
 
     public void Focus() => SetOnUIThread(() => Native.Focus());
 
+    /// <summary>Avalonia batches layout and drawing on its own, so there is nothing to suspend.</summary>
+    public IDisposable SuspendPainting() => NoSuspension.Instance;
+
+    /// <summary>Moves the control after its siblings, where WinForms docking would stack it last.</summary>
+    public void BringToFront() => SetOnUIThread(() =>
+    {
+        if (Native.Parent is Avalonia.Controls.Panel panel && panel.Children.IndexOf(Native) is var index && index >= 0 && index != panel.Children.Count - 1)
+        {
+            panel.Children.RemoveAt(index);
+            panel.Children.Add(Native);
+        }
+    });
+
+    private sealed class NoSuspension : IDisposable
+    {
+        public static readonly NoSuspension Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
     public void Dispose()
     {
         IsDisposed = true;

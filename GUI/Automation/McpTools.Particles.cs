@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using GUI.Types.GLViewers;
@@ -14,14 +13,13 @@ using ValveResourceFormat.Particles;
 using ValveResourceFormat.Renderer;
 using ValveResourceFormat.Renderer.SceneNodes;
 using ValveResourceFormat.ResourceTypes;
-using ValveResourceFormat.Serialization.KeyValues;
 
 namespace GUI.Automation;
 
 /// <summary>Tools that control simulation time and inspect, place and drive particle systems.</summary>
 internal sealed partial class McpTools
 {
-    private const string ControlPointsDescription = "Control point positions by index from 0 to 63, such as {\"1\": [0, 0, 100]}. Only the position changes. The orientation stays.";
+    private const string ControlPointsDescription = "Control point positions by index, 0 to 63, such as {\"1\": [0, 0, 100]}. Orientations stay.";
     private const int MaxControlPoint = 63;
 
     // Stepped frames are requested in small batches, so a pause that ends the step stops them soon
@@ -30,18 +28,19 @@ internal sealed partial class McpTools
     /// <summary>The particle systems that spawn_particle added, the only ones set_particles removes. Only the keys are used.</summary>
     private readonly ConditionalWeakTable<ParticleSceneNode, object?> SpawnedParticles = [];
 
-    [Tool("Freeze the simulation in every tab: entities, particles, animation and shader time. Frames still render, so the camera can move and screenshots are repeatable. Particles do not emit while paused, so use step to run them.", Concurrent = true, Redraws = true)]
-    private static object Pause([Description("False to return to real time. This also ends a running step.")] bool paused = true)
+    [Tool("Freeze time in every tab: entities, particles, animation and shader time. Frames still render, so the camera can move and screenshots repeat. Particles do not emit while paused, so use step to run them.", Concurrent = true, Redraws = true)]
+    private static object Pause([Description("False returns to real time and ends a running step.")] bool paused = true)
     {
         AutomationClock.SetPaused(paused);
         return new { Paused = paused };
     }
 
-    [Tool("Pause, advance the simulation of a 3D tab by exactly 'seconds' in fixed frames, and stay paused. A tab reloaded while paused restarts at time zero, so two runs with the same steps match. The seed of a particle system comes from its effect and placement, and each replay continues from the last. So a system restarted in place plays differently each time, unless set_particles pins its seed. Returns the scene time in seconds. If pause ends the step early, the time is less than the full step.")]
+    [Tool("Pause, advance a 3D tab by exactly 'seconds' in fixed frames, and stay paused. Returns the scene time in seconds, which is short of the full step when pause ended it. A tab reloaded while paused restarts at time zero, so two runs with the same steps match. "
+        + "A particle system restarted in place plays differently each time, unless set_particles pins its seed.")]
     private static async Task<object> Step(
         GLSceneViewer viewer,
         [Description("Seconds to simulate.")][Range(0d, 600d, MinimumIsExclusive = true)] float seconds,
-        [Description("Seconds per simulated frame. Defaults to one entity tick, 1/64.")][Range(0.002, 0.125)] float timestep = 1f / 64f,
+        [Description("Seconds per frame. Defaults to one entity tick, 1/64.")][Range(0.002, 0.125)] float timestep = 1f / 64f,
         CancellationToken cancellationToken = default)
     {
         await ShowForFrames(viewer, readsPixels: false, cancellationToken).ConfigureAwait(false);
@@ -76,14 +75,62 @@ internal sealed partial class McpTools
         return new { Time = viewer.Renderer.Uptime };
     }
 
-    [Tool("Inspect the particle systems of a 3D tab: paused or finished, age in seconds, live particle count including children, and control points. It also lists the renderer classes that are not implemented and so draw nothing.")]
+    [Tool("Read or set the world simulation of a map tab, as its Play, Pause and Stop buttons do. "
+        + "Playing from stopped spawns the map's entities again at round start, and runs their logic. The camera keeps flying until walk mode is turned on. Stopping puts the world back as it loaded and leaves walk mode. Entities keep their ids. "
+        + "A playing world advances only while time runs. So while the pause tool holds time, step to run logic such as logic_auto outputs and point_template spawns.", Redraws = true)]
+    private static async Task<object> Simulation(
+        GLWorldViewer viewer,
+        [Description("State to set. Paused from stopped plays first, so the world spawns and holds. Omit to read the state.")] GLWorldViewer.SimulationState? state = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (state == null || state == viewer.Simulation)
+        {
+            return new UnchangedReply(new { State = viewer.Simulation });
+        }
+
+        await ShowForFrames(viewer, readsPixels: false, cancellationToken).ConfigureAwait(false);
+        var crash = ReportedErrors.NextAsync();
+
+        if (state == GLWorldViewer.SimulationState.Paused && viewer.Simulation == GLWorldViewer.SimulationState.Stopped)
+        {
+            viewer.QueueSimulation(GLWorldViewer.SimulationRequest.Play);
+            await DrawShownFrames(viewer, 1, crash, cancellationToken).ConfigureAwait(false);
+        }
+
+        var request = state switch
+        {
+            GLWorldViewer.SimulationState.Playing => GLWorldViewer.SimulationRequest.Play,
+            GLWorldViewer.SimulationState.Paused => GLWorldViewer.SimulationRequest.Pause,
+            _ => GLWorldViewer.SimulationRequest.Stop,
+        };
+
+        // The render thread owns the entity world, so the next frame applies the change
+        viewer.QueueSimulation(request);
+        await DrawShownFrames(viewer, 1, crash, cancellationToken).ConfigureAwait(false);
+
+        // Stopping leaves walk mode with a fly-out, which would run on scene time
+        if (state == GLWorldViewer.SimulationState.Stopped)
+        {
+            await WithGl(viewer, () => viewer.Input.SaveCameraForTransition(transitionDuration: 0f), cancellationToken).ConfigureAwait(false);
+        }
+
+        // World geometry opened without its map has no entities to run
+        if (viewer.Simulation != state)
+        {
+            throw new ToolException($"The world stayed {viewer.Simulation.ToString().ToLowerInvariant()}. Only a map has entities to simulate.");
+        }
+
+        return new { State = viewer.Simulation };
+    }
+
+    [Tool("List the particle systems of a 3D tab. 'age' is in seconds, 'particles' counts the live particles of the system and its children, and 'skipped_renderers' are renderer classes that are not implemented and draw nothing.")]
     private object GetParticles(
         GLSceneViewer viewer,
         [Description("Only systems that this entity plays.")] int? entity = null,
         [Description("Only systems within 'radius' of this world point, nearest first.")] Vector3? near = null,
         [Description("Distance from 'near', in world units.")][Range(0, double.MaxValue)] float radius = 512f,
-        [Description("Maximum number of systems to return.")][Range(1, int.MaxValue)] int limit = 20,
-        [Description("Add the tree of child systems. Each child has its particle count, its age, and the average color, alpha, radius and position of its particles.")] bool tree = false)
+        [Description("Maximum systems to return.")][Range(1, int.MaxValue)] int limit = 20,
+        [Description("Add the tree of child systems, each with its own particle count and the average color, alpha, radius and position of its particles.")] bool tree = false)
     {
         var entities = MapEntities(viewer);
         var data = EntityData(entities, entity);
@@ -114,7 +161,7 @@ internal sealed partial class McpTools
             Paused = Flag(node.IsPaused),
             Finished = Flag(node.IsFinished),
             simulation.RenderState.Age,
-            Particles = CountParticles(simulation),
+            Particles = NonZero(CountParticles(simulation)),
             Position = position,
             ControlPoints = UsedControlPoints(simulation.RenderState),
             SkippedRenderers = node.SkippedRendererClasses.Distinct().ToList(),
@@ -155,7 +202,7 @@ internal sealed partial class McpTools
         return new
         {
             simulation.Name,
-            Particles = particles.Length,
+            Particles = NonZero(particles.Length),
             simulation.RenderState.Age,
             Finished = Flag(simulation.IsFinished()),
             Average = particles.IsEmpty ? null : AverageParticle(particles, toViewerWorld),
@@ -189,16 +236,16 @@ internal sealed partial class McpTools
         };
     }
 
-    [Tool("Add a particle system to a 3D tab, such as an effect on a map. The tab's files supply it. By default it plays once, as an effect dispatched in game does. To put it on the ground of a map, trace down onto the spot and pass the hit position.")]
+    [Tool("Add a particle system to a 3D tab, loaded from the tab's files. It plays once unless 'loop' is true. To put it on the ground of a map, trace down and pass the hit position.")]
     private async Task<object> SpawnParticle(
         GLSceneViewer viewer,
         [Description("Particle system, such as particles/explosions_fx/explosion_basic.vpcf.")] string path,
         [Description("Position of control point 0.")] Vector3? position = null,
         [Description("Orientation of control point 0.")] Vector3? angles = null,
         [Description(ControlPointsDescription)] Dictionary<int, Vector3>? controlPoints = null,
-        [Description("Random seed for every replay, so every run plays the same.")][Range(0, 4095)] int? seed = null,
+        [Description("Random seed pinned for every replay, so every run plays the same.")][Range(0, 4095)] int? seed = null,
         [Description("Restart when finished.")] bool loop = false,
-        [Description("Use its preview control points and preview model, as the particle viewer does, instead of its game configuration.")] bool preview = false,
+        [Description("Use its preview control points and model, as the particle viewer does.")] bool preview = false,
         CancellationToken cancellationToken = default)
     {
         var scene = viewer.Renderer.Scene;
@@ -225,13 +272,13 @@ internal sealed partial class McpTools
             var spawned = new ParticleSceneNode(scene, system, preview: preview)
             {
                 Name = path,
-                LayerName = Scene.ParticlesLayerName,
+                Layers = [WorldLayer.Particles],
                 Loop = loop,
                 Transform = EntityTransformHelper.ToRigidTransformationMatrix(angles ?? Vector3.Zero, position ?? Vector3.Zero),
             };
 
             // The scene holds the preview model beside the system, so the model goes on the system's layer
-            spawned.PreviewModel?.LayerName = spawned.LayerName;
+            spawned.PreviewModel?.Layers = spawned.Layers;
 
             SetUpParticles(spawned, seed, controlPoints, restart: seed != null);
             scene.Add(spawned, true);
@@ -250,14 +297,14 @@ internal sealed partial class McpTools
         };
     }
 
-    [Tool("Change the particle systems in 'nodes', or all systems of a 3D tab. It can pin their random seed, move their control points, restart them, or remove the ones that spawn_particle added. If a map entity drives a control point, the entity resets it on the next frame. The playback buttons of a particle tab are sidebar controls.", Redraws = true)]
+    [Tool("Change the particle systems in 'nodes', or every system of a 3D tab. A map entity that drives a control point resets it on the next frame. The playback buttons of a particle tab are sidebar controls.", Redraws = true)]
     private object SetParticles(
         GLSceneViewer viewer,
         [Description("Particle node ids from spawn_particle or get_particles.")] int[]? nodes = null,
-        [Description("Random seed for every replay from now on. Each child gets its own seed from it. -1 unpins it, so each replay continues the random sequence of the last, as the engine does. The seed applies from the next restart.")][Range(-1, 4095)] int? seed = null,
+        [Description("Random seed pinned for every replay, from the next restart. Each child derives its own from it. -1 unpins it, so each replay continues the random sequence of the last.")][Range(-1, 4095)] int? seed = null,
         [Description(ControlPointsDescription)] Dictionary<int, Vector3>? controlPoints = null,
-        [Description("Restart the systems. Defaults to true when 'seed' is given.")] bool? restart = null,
-        [Description("Remove the systems from the tab. Only systems that spawn_particle added can be removed. Without 'nodes', removes all of them.")] bool remove = false)
+        [Description("Restart the systems. Defaults to true with 'seed'.")] bool? restart = null,
+        [Description("Remove the systems. Only those that spawn_particle added can be removed. Without 'nodes', removes all of them.")] bool remove = false)
     {
         CheckControlPoints(controlPoints);
 
@@ -294,7 +341,7 @@ internal sealed partial class McpTools
                 }
                 else if (nodes != null)
                 {
-                    throw new ToolException($"spawn_particle did not add node {NodeIds.IdOf(node)}, so it cannot be removed. Use hidden_nodes to hide it.");
+                    throw new ToolException($"spawn_particle did not add node {NodeIds.IdOf(node)}, so it cannot be removed.");
                 }
             }
 
@@ -356,30 +403,6 @@ internal sealed partial class McpTools
         {
             node.Restart();
         }
-    }
-
-    [Tool("List the functions of a particle system tab by group, as its sidebar does. Each class shows whether the viewer implements it, and the class it was upgraded from. The list includes classes that the format upgrade removed, and child systems.")]
-    private static Task<object> ListParticleFunctions(GLParticleViewer viewer)
-    {
-        // Reads only what the system loaded with, so it returns a task to run on the thread pool instead of between frames
-        var lists = viewer.functionLists ?? throw new ToolException("The particle system has not loaded yet.");
-        var system = viewer.particleSystem;
-
-        return Task.FromResult<object>(new
-        {
-            Groups = GLParticleViewer.FunctionGroups
-                .Where(group => lists.GetValueOrDefault(group.ListName) is { Count: > 0 })
-                .ToDictionary(static group => JsonNamingPolicy.SnakeCaseLower.ConvertName(group.ListName[2..]), group => lists[group.ListName].Select(function => new
-                {
-                    function.Class,
-                    Status = GLParticleViewer.GetFunctionSupport(function, group.IsSupported),
-                    Was = function.RemovedByUpgrade ? null : function.OriginalClass,
-                }).ToList()),
-            Children = system.GetChildren()
-                .Where(static child => !string.IsNullOrEmpty(child.GetStringProperty("m_ChildRef")))
-                .Select(child => new { Ref = child.GetStringProperty("m_ChildRef"), Disabled = Flag(!system.IsChildEnabled(child)) })
-                .ToList(),
-        });
     }
 }
 #endif

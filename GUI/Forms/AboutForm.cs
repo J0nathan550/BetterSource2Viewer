@@ -18,6 +18,7 @@ namespace GUI.Forms
     partial class AboutForm : ThemedForm
     {
         public const string DiscordUrl = "https://discord.com/invite/PBvG8D9MxT";
+        public const string IssuesUrl = "https://github.com/J0nathan550/BetterSource2Viewer/issues";
 
         public AboutForm()
         {
@@ -151,7 +152,7 @@ namespace GUI.Forms
 
             using var form = new ThemedForm
             {
-                Text = "Third party licenses",
+                Text = "Third-party licenses",
                 Icon = Icon,
                 StartPosition = FormStartPosition.CenterParent,
                 ShowInTaskbar = false,

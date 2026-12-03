@@ -159,7 +159,7 @@ namespace GUI.Controls
 
         public void PopulateFromEntity(Entity entity)
         {
-            foreach (var child in entity.Children)
+            foreach (var child in entity.Properties)
             {
                 var resourcePath = ResourcePath(child.Value);
                 AddProperty(child.Key, resourcePath ?? KVGraphNode.StringifyValue(child.Value), resourcePath);

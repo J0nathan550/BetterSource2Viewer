@@ -44,7 +44,7 @@ class TextKeyValues3(VrfGuiContext vrfGuiContext) : IViewer, IDisposable
         }
         else
         {
-            bytes = await File.ReadAllBytesAsync(vrfGuiContext.FileName!).ConfigureAwait(false);
+            bytes = await File.ReadAllBytesAsync(vrfGuiContext.FileName).ConfigureAwait(false);
         }
 
         text = Encoding.UTF8.GetString(bytes);

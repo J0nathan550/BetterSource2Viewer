@@ -201,8 +201,8 @@ internal sealed class GLViewerTreeSelectionControl : System.Windows.Forms.Contro
     /// <summary>Raised with the paths of the checked items after one is checked or unchecked.</summary>
     public event Action<IEnumerable<string>>? CheckedPathsChanged;
 
-    public GLViewerTreeSelectionControl(string name, IEnumerable<string> paths, bool initiallyChecked, bool foldGroups)
-        : this(name, BuildItems(paths, initiallyChecked, out var treeView), treeView, foldGroups)
+    public GLViewerTreeSelectionControl(string name, IEnumerable<string> paths, Func<string, bool> isChecked, bool foldGroups)
+        : this(name, BuildItems(paths, isChecked, out var treeView), treeView, foldGroups)
     {
     }
 
@@ -240,15 +240,36 @@ internal sealed class GLViewerTreeSelectionControl : System.Windows.Forms.Contro
         }
     }
 
-    /// <summary>Checks an item and every item below it.</summary>
+    /// <summary>Checks or unchecks an item and every item below it, as a click on it does.</summary>
     /// <param name="path">The path of the item.</param>
-    public void Check(string path)
+    /// <param name="isChecked">Whether the item is checked.</param>
+    /// <returns>Whether there is an item with that path.</returns>
+    public bool SetChecked(string path, bool isChecked)
     {
-        if (AllBelow(roots).FirstOrDefault(item => item.Path == path) is { } item)
+        if (Find(path) is not { } item)
         {
-            SetChecked(item, true);
+            return false;
+        }
+
+        SetChecked(item, isChecked);
+        return true;
+    }
+
+    /// <summary>Unfolds an item to show the items nested in it.</summary>
+    /// <param name="path">The path of the item.</param>
+    public void Expand(string path)
+    {
+        if (Find(path) is { } item)
+        {
+            item.TreeItem.IsExpanded = true;
         }
     }
+
+    /// <summary>Gets the path of every item, top to bottom, and whether it is checked.</summary>
+    public IEnumerable<(string Path, bool IsChecked)> Items => AllBelow(roots).Select(static item => (item.Path, item.CheckBox.IsChecked == true));
+
+    // The tree finds items by their paths ignoring case
+    private Item? Find(string path) => AllBelow(roots).FirstOrDefault(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase));
 
     private void SetChecked(Item item, bool isChecked)
     {
@@ -264,28 +285,32 @@ internal sealed class GLViewerTreeSelectionControl : System.Windows.Forms.Contro
         => items.SelectMany(static item => AllBelow(item.Children).Prepend(item));
 
     // Each group of a path gets the item the paths below it are nested in
-    private static List<Item> BuildItems(IEnumerable<string> paths, bool isChecked, out AvaloniaControls.TreeView treeView)
+    private static List<Item> BuildItems(IEnumerable<string> paths, Func<string, bool> isChecked, out AvaloniaControls.TreeView treeView)
     {
         var roots = new List<Item>();
         treeView = new AvaloniaControls.TreeView();
 
+        // The tree finds items by their paths ignoring case
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var path in paths)
         {
+            listed.Add(path);
             var items = roots;
             var parentItems = treeView.Items;
             var end = 0;
 
             while (end < path.Length)
             {
-                end = path.IndexOf(PathSeparator, end + 1);
+                end = path.IndexOf(PathSeparator, end + 1, StringComparison.Ordinal);
                 end = end < 0 ? path.Length : end;
 
                 var groupPath = path[..end];
-                var item = items.Find(item => item.Path == groupPath);
+                var item = items.Find(item => string.Equals(item.Path, groupPath, StringComparison.OrdinalIgnoreCase));
 
                 if (item == null)
                 {
-                    var checkBox = new AvaloniaControls.CheckBox { Content = groupPath[(groupPath.LastIndexOf(PathSeparator) + 1)..], IsChecked = isChecked };
+                    var checkBox = new AvaloniaControls.CheckBox { Content = groupPath[(groupPath.LastIndexOf(PathSeparator, StringComparison.Ordinal) + 1)..] };
                     item = new Item(groupPath, checkBox, new AvaloniaControls.TreeViewItem { Header = checkBox }, []);
                     items.Add(item);
                     parentItems.Add(item.TreeItem);
@@ -296,6 +321,30 @@ internal sealed class GLViewerTreeSelectionControl : System.Windows.Forms.Contro
             }
         }
 
+        foreach (var item in AllBelow(roots))
+        {
+            if (listed.Contains(item.Path))
+            {
+                item.CheckBox.IsChecked = isChecked(item.Path);
+            }
+        }
+
+        CheckGroups(roots, listed);
+
         return roots;
+    }
+
+    // A group that is not an item of its own is checked while every item below it is
+    private static void CheckGroups(List<Item> items, HashSet<string> listed)
+    {
+        foreach (var item in items)
+        {
+            CheckGroups(item.Children, listed);
+
+            if (!listed.Contains(item.Path))
+            {
+                item.CheckBox.IsChecked = item.Children.All(static child => child.CheckBox.IsChecked == true);
+            }
+        }
     }
 }

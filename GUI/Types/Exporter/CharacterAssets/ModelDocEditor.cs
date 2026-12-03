@@ -812,7 +812,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 }
                 else
                 {
-                    var end = vmdl.LastIndexOf('}', node.End - 1);
+                    var end = vmdl.LastIndexOf('}', node.End - 1, StringComparison.Ordinal);
                     insertions.Add((GetLineStart(vmdl, end), Indent($"    children =\n    [{layers}\n    ]\n", depth)));
                 }
             }
@@ -875,7 +875,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 throw new InvalidDataException($"{first.Name.Value} has no file or children of its own");
             }
 
-            var sourceFile = $"{sourceFileValue.Value[..(sourceFileValue.Value.LastIndexOf('/') + 1)]}{name}.dmx";
+            var sourceFile = $"{sourceFileValue.Value[..(sourceFileValue.Value.LastIndexOf('/', StringComparison.Ordinal) + 1)]}{name}.dmx";
             var objects = FindObjects(vmdl);
             var children = new StringBuilder();
 
@@ -976,7 +976,7 @@ namespace GUI.Types.Exporter.CharacterAssets
             AnimFileNode? FindNode(string name) => animations.FirstOrDefault(animation => animation.Name.Value.Equals(name, StringComparison.OrdinalIgnoreCase));
 
             // The compiler makes "@name" by itself for a sequence with layers, it is only put in its place
-            bool IsLayered(string name) => name.StartsWith('@') && FindOwn(name) == null
+            bool IsLayered(string name) => name.StartsWith('@', StringComparison.Ordinal) && FindOwn(name) == null
                 && (FindOwn(name[1..]) != null || original.Any(sequence => sequence.Name.Equals(name[1..], StringComparison.OrdinalIgnoreCase)));
 
             AnimFileNode? FindIdle(string? state) => topLevel
@@ -1035,7 +1035,7 @@ namespace GUI.Types.Exporter.CharacterAssets
 
                     // Parts of blends, e.g. "@turns_lookFrame_0", are poses only another part may stand for
                     var named = topLevel
-                        .Where(animation => animation.Name.Value.StartsWith('@') == sequence.Name.StartsWith('@'))
+                        .Where(animation => animation.Name.Value.StartsWith('@', StringComparison.Ordinal) == sequence.Name.StartsWith('@', StringComparison.Ordinal))
                         .Select(animation => (Animation: animation, Score: nameTokens.Compare(sequence.Name, animation.Name.Value, modifiers[animation])))
                         .Where(static candidate => candidate.Score.Action > 0)
                         .OrderBy(static candidate => candidate.Score.Foreign)
@@ -1941,7 +1941,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         /// <summary>The number of tabs the line holding <paramref name="index"/> starts with.</summary>
         private static int GetLineIndentation(string text, int index)
         {
-            var lineStart = text.LastIndexOf('\n', Math.Max(index - 1, 0)) + 1;
+            var lineStart = text.LastIndexOf('\n', Math.Max(index - 1, 0), StringComparison.Ordinal) + 1;
             var end = lineStart;
 
             while (end < text.Length && text[end] == '\t')
@@ -2729,7 +2729,7 @@ namespace GUI.Types.Exporter.CharacterAssets
             }
             else
             {
-                var rootEnd = vpcf.LastIndexOf('}');
+                var rootEnd = vpcf.LastIndexOf('}', StringComparison.Ordinal);
 
                 if (rootEnd < 0)
                 {
@@ -2964,7 +2964,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                         break;
 
                     case '/' when i + 1 < text.Length && text[i + 1] == '/':
-                        i = text.IndexOf('\n', i);
+                        i = text.IndexOf('\n', i, StringComparison.Ordinal);
                         i = i < 0 ? text.Length : i;
                         break;
 

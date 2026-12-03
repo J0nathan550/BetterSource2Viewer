@@ -187,7 +187,7 @@ namespace GUI.Types.PackageViewer
             }
 
             var files = fileType == null
-                ? new List<PackageEntry>(PkgNode.Files)
+                ? [.. PkgNode.Files]
                 : PkgNode.Files.FindAll(file => file.TypeName == fileType);
             files.Sort(static (a, b) => string.Compare(a.GetFileName(), b.GetFileName(), StringComparison.OrdinalIgnoreCase));
 

@@ -25,7 +25,7 @@ public static class AppMessageDialogs
 {
     public static async Task ShowMessageAsync(string message, string title, MessageIcon icon = MessageIcon.Info)
     {
-        await ShowAsync(message, title, icon, [("OK", (bool?)true)]).ConfigureAwait(true);
+        await ShowAsync(message, title, icon, [("OK", true)]).ConfigureAwait(true);
     }
 
     public static async Task<bool> ConfirmAsync(string message, string title, MessageIcon icon = MessageIcon.Question, ConfirmButtons buttons = ConfirmButtons.OkCancel)

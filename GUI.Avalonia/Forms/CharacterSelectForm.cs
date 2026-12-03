@@ -1012,8 +1012,7 @@ namespace GUI.Forms
             portraitsCheckBox.IsChecked = options.Portraits;
         }
 
-        private CheckBox[] ExportCheckBoxes =>
-        [
+        private CheckBox[] ExportCheckBoxes => [
             heroModelCheckBox, itemModelsCheckBox, pedestalCheckBox, itemParticlesCheckBox, heroParticlesCheckBox, iconsCheckBox,
             itemSoundsCheckBox, heroSoundsCheckBox, heroVoiceCheckBox, includeAudioCheckBox, soundsCheckBox, replaceDefaultsCheckBox,
             replaceSharedParticlesCheckBox, materialsCheckBox, mergeWearablesCheckBox, renameModelsCheckBox, animatePartsCheckBox,

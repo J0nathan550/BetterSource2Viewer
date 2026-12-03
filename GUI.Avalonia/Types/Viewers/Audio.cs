@@ -38,7 +38,7 @@ namespace GUI.Types.Viewers
                     throw new NotImplementedException($"Unknown audio file extension: {Path.GetExtension(vrfGuiContext.FileName)}");
                 }
             }
-            else if (vrfGuiContext.FileName!.EndsWith(".mp3", StringComparison.InvariantCultureIgnoreCase))
+            else if (vrfGuiContext.FileName.EndsWith(".mp3", StringComparison.InvariantCultureIgnoreCase))
             {
                 waveStream = new Mp3FileReaderBase(stream, wf => new Mp3FrameDecompressor(wf));
             }

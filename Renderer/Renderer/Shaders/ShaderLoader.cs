@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using OpenTK.Graphics.OpenGL;
+using ValveResourceFormat.IO;
 
 namespace ValveResourceFormat.Renderer.Shaders
 {
@@ -64,6 +65,12 @@ namespace ValveResourceFormat.Renderer.Shaders
 
         private readonly RendererContext RendererContext;
 
+        /// <summary>A <c>/* Expressions</c> block of uniform assignments in a shader file.</summary>
+        /// <param name="Source">The statements between the comment markers.</param>
+        /// <param name="File">The shader file the block is in.</param>
+        /// <param name="Line">The line of the first statement.</param>
+        public readonly record struct ExpressionBlock(string Source, string File, int Line);
+
         /// <summary>
         /// Preprocessed shader source with defines, uniforms, and compiled stage code.
         /// </summary>
@@ -102,8 +109,20 @@ namespace ValveResourceFormat.Renderer.Shaders
             /// <summary>Gets the set of uniform names annotated with <c>// SrgbRead(true)</c>.</summary>
             public HashSet<string> SrgbUniforms { get; } = [];
 
+            /// <summary>Gets the <c>/* Expressions</c> blocks of the shader files.</summary>
+            public List<ExpressionBlock> ExpressionBlocks { get; } = [];
+
+            /// <summary>Gets the compiled expressions of the uniforms the expressions blocks assign.</summary>
+            public Dictionary<string, byte[]> Expressions { get; } = [];
+
+            /// <summary>Gets or sets the inputs the expressions blocks declare, never bound.</summary>
+            public GlobalsLayout ExpressionInputs { get; set; } = GlobalsLayout.Empty;
+
             /// <summary>Gets the set of sampler uniform names annotated with <c>// Sampler(UserConfig)</c>.</summary>
             public HashSet<string> SamplerUserConfigUniforms { get; } = [];
+
+            /// <summary>Gets or sets the sampler uniform annotated with <c>// RepresentativeTexture</c>.</summary>
+            public string? RepresentativeTexture { get; set; }
 
             /// <summary>
             /// Gets the reserved texture samplers declared in the shader source. A superset of what the linker
@@ -126,21 +145,20 @@ namespace ValveResourceFormat.Renderer.Shaders
         {
             Task.Run(() =>
             {
-                try
+                foreach (var shader in Parser.AvailableShaders.Keys)
                 {
-                    foreach (var shader in Parser.AvailableShaders.Keys)
+                    try
                     {
                         GetOrParseShader(shader);
                     }
-                }
-                catch (Exception e)
-                {
-                    Console.Error.WriteLine(e.ToString());
-                    Parser.ClearBuilder();
+                    catch (Exception)
+                    {
+                        Parser.ClearBuilder();
 
 #if DEBUG
-                    System.Diagnostics.Debugger.Break();
+                        System.Diagnostics.Debugger.Break();
 #endif
+                    }
                 }
             });
         }
@@ -153,7 +171,7 @@ namespace ValveResourceFormat.Renderer.Shaders
         }
 
         /// <summary>Loads or retrieves a cached shader compiled with the specified static combos.</summary>
-        /// <param name="shaderName">The Source 2 shader name (e.g. <c>complex.vfx</c>), or a renderer shader file name that must exist (e.g. <c>grid</c>). See <see cref="GetShaderFileByName"/>.</param>
+        /// <param name="shaderName">The Source 2 shader name (e.g. <c>complex.vfx</c>), or a renderer shader file name that must exist (e.g. <c>grid</c>). See <see cref="GetShaderFileByName(string, Game)"/>.</param>
         /// <param name="combos">Static combo name/value pairs to activate.</param>
         public Shader LoadShader(string shaderName, params (string ComboName, byte ComboValue)[] combos)
         {
@@ -162,16 +180,24 @@ namespace ValveResourceFormat.Renderer.Shaders
         }
 
         /// <summary>Loads or retrieves a cached shader compiled with the given argument dictionary.</summary>
-        /// <param name="shaderName">The Source 2 shader name (e.g. <c>complex.vfx</c>), or a renderer shader file name that must exist (e.g. <c>grid</c>). See <see cref="GetShaderFileByName"/>.</param>
+        /// <param name="shaderName">The Source 2 shader name (e.g. <c>complex.vfx</c>), or a renderer shader file name that must exist (e.g. <c>grid</c>). See <see cref="GetShaderFileByName(string, Game)"/>.</param>
         /// <param name="arguments">Static combo parameter overrides, or <see langword="null"/> for defaults.</param>
         /// <param name="blocking">When <see langword="true"/>, waits for linking to complete before returning.</param>
         public Shader LoadShader(string shaderName, IReadOnlyDictionary<string, byte>? arguments = null, bool blocking = false)
         {
             arguments ??= EmptyArgs;
 
-            var shaderFileName = GetShaderFileByName(shaderName);
+            // Read on every load, as the game can be detected from a file loaded after this loader was created
+            var game = RendererContext.FileLoader.GameInfo.Game;
+            var shaderFileName = GetShaderFileByName(shaderName, game);
+
+            return LoadShaderFile(shaderName, shaderFileName, game, arguments, blocking);
+        }
+
+        private Shader LoadShaderFile(string shaderName, string shaderFileName, Game game, IReadOnlyDictionary<string, byte> arguments, bool blocking)
+        {
             var parsedData = GetOrParseShader(shaderFileName);
-            var shaderCacheHash = CalculateShaderCacheHash(shaderName, parsedData.Defines, arguments);
+            var shaderCacheHash = CalculateShaderCacheHash(shaderName, shaderFileName, game, parsedData.Defines, arguments);
 
             if (CachedShaders.TryGetValue(shaderCacheHash, out var cachedShader))
             {
@@ -185,14 +211,17 @@ namespace ValveResourceFormat.Renderer.Shaders
 
         /// <summary>
         /// Collects the link status of every shader loaded so far, which loading does not wait for.
-        /// Until this runs a shader is linked by the first draw that uses it, and a draw call is queued before that
-        /// happens: run it before rendering a frame that has to see each shader's final state, such as a pre-warm
+        /// Until this runs, a shader is linked by the first draw that uses it, and the draw call is already queued
+        /// by then. Run it before rendering a frame that has to see each shader's final state, such as a pre-warm
         /// pass. Must be called on the thread holding the GL context.
         /// </summary>
+        /// <exception cref="OperationCanceledException">Loading was cancelled.</exception>
         public void LinkLoadedShaders()
         {
             foreach (var shader in CachedShaders.Values)
             {
+                RendererContext.CancellationToken.ThrowIfCancellationRequested();
+
                 shader.EnsureLoaded();
             }
         }
@@ -250,12 +279,19 @@ namespace ValveResourceFormat.Renderer.Shaders
 
                 var nameWithExtension = $"{shaderFileName}.{extension}.slang";
 
-                var shaderSource = parser.PreprocessShader(nameWithExtension, parsedData);
-                parsedData.Sources[@type] = shaderSource;
-                parser.ClearBuilder();
+                // Cleared even when a stage fails, as the parser is reused for every shader of this thread
+                try
+                {
+                    parsedData.Sources[@type] = parser.PreprocessShader(nameWithExtension, parsedData);
+                }
+                finally
+                {
+                    parser.ClearBuilder();
+                }
             }
 
             parsedData.GlobalsLayout = GlobalsLayout.Build(parsedData.GlobalsDeclarations);
+            ShaderParser.CompileExpressions(parsedData);
 
             return parsedData;
         }
@@ -277,7 +313,7 @@ namespace ValveResourceFormat.Renderer.Shaders
                 foreach (var (stage, source) in sources)
                 {
                     shaderObjects[s] = GraphicsDevice.CreateShader(stage, shaderFileName);
-                    shaderSources[s] = source!;
+                    shaderSources[s] = source;
                     s++;
                 }
 
@@ -295,6 +331,7 @@ namespace ValveResourceFormat.Renderer.Shaders
                     FileName = shaderFileName,
 #endif
 
+                    SourceFile = shaderFileName,
                     Parameters = arguments,
                     Defines = parsedData.Defines,
                     GlobalsLayout = parsedData.GlobalsLayout,
@@ -305,9 +342,12 @@ namespace ValveResourceFormat.Renderer.Shaders
                     UniformNames = parsedData.Uniforms,
                     SrgbUniforms = parsedData.SrgbUniforms,
                     SamplerUserConfigUniforms = parsedData.SamplerUserConfigUniforms,
+                    Expressions = parsedData.Expressions,
+                    ExpressionInputs = parsedData.ExpressionInputs,
+                    RepresentativeTexture = parsedData.RepresentativeTexture,
 
-                    // Copied, because the parsed data is shared by every variant of this shader while the
-                    // linker trims each variant's own set down to what its combos kept.
+                    // Copied, because the parsed data is shared by every variant of this shader, and the
+                    // linker trims the set of each variant to the samplers its combos keep.
                     ReservedTexturesUsed = [.. parsedData.ReservedTextures],
                 };
 
@@ -344,7 +384,7 @@ namespace ValveResourceFormat.Renderer.Shaders
 
         internal static void ThrowLinkFailure(Shader shader)
         {
-            var shaderFileName = GetShaderFileByName(shader.Name);
+            var shaderFileName = shader.SourceFile;
             var parsedData = GetOrParseShader(shaderFileName);
             var argsDescription = GetArgumentDescription(SortAndFilterArguments(parsedData.Defines, shader.Parameters));
 
@@ -460,7 +500,9 @@ namespace ValveResourceFormat.Renderer.Shaders
                 var errorMessage = $"{info}\n({shaderFile}, original={originalShaderName})";
                 annotation += $"title={nameof(ShaderCompilerException)}::{errorMessage.Replace("\n", "%0A", StringComparison.Ordinal).Replace("\r", "%0D", StringComparison.Ordinal)}";
 
+#pragma warning disable RS0030 // GitHub Actions reads the annotation from stdout
                 Console.WriteLine(annotation);
+#pragma warning restore RS0030
             }
 #endif
 
@@ -480,8 +522,8 @@ namespace ValveResourceFormat.Renderer.Shaders
         }
 
         /// <summary>Returns the bare shader name from a full shader file path by stripping the trailing stage extension (<c>.vert.slang</c>, <c>.frag.slang</c>, or <c>.comp.slang</c>).</summary>
-        /// <param name="shaderFilePath">The full path or file name of the shader (e.g. <c>/path/complex.vert.slang</c>).</param>
-        /// <returns>The shader name without directory or extension (e.g. <c>complex</c>).</returns>
+        /// <param name="shaderFilePath">The full path or file name of the shader (e.g. <c>/path/fallback.vert.slang</c>).</param>
+        /// <returns>The shader name without directory or extension (e.g. <c>fallback</c>).</returns>
         public static string ShaderNameFromPath(string shaderFilePath)
         {
             return Path.GetFileName(shaderFilePath[..^ShaderFileExtension.Length]);
@@ -492,19 +534,31 @@ namespace ValveResourceFormat.Renderer.Shaders
 
         /// <summary>The file extension used to identify vertex shader entry points (<c>.vert.slang</c>).</summary>
         public const string ShaderFileExtension = ".vert.slang";
-        // No longer used by the renderer itself, kept so that names that were required before still resolve
+        // Legacy prefix of renderer shader names, stripped so that those names still resolve
         const string VrfInternalShaderPrefix = "vrf.";
+        private const string CoreShaderFolder = "core";
+        private const string FallbackShaderFile = "fallback";
 
         /// <summary>
         /// Resolves a shader name to the renderer shader file that draws it. Mappings registered in
         /// <see cref="ShaderRegistry"/> take priority over the built-in ones.
         /// </summary>
         /// <param name="shaderName">
-        /// A Source 2 shader name ending in <c>.vfx</c>, mapped to the closest renderer shader, or <c>complex</c>
+        /// A Source 2 shader name ending in <c>.vfx</c>, mapped to the closest renderer shader, or <c>fallback</c>
         /// if unknown. Any other name is a renderer shader file to load directly, and must exist.
         /// </param>
-        /// <returns>The renderer shader name without stage or extension (e.g. <c>complex</c>).</returns>
-        public static string GetShaderFileByName(string shaderName)
+        /// <returns>The renderer shader name without stage or extension (e.g. <c>fallback</c>).</returns>
+        public static string GetShaderFileByName(string shaderName) => GetShaderFileByName(shaderName, Game.Unknown);
+
+        /// <summary>
+        /// Resolves a shader name to the renderer shader file that draws it in a game. A Source 2 shader name is looked
+        /// up as <c>&lt;game&gt;/&lt;name&gt;</c> in the folder of the game, then in the folders of <see cref="GameFallbackOrder"/>,
+        /// then as <c>core/&lt;name&gt;</c> for the shaders every game ships, and falls back to <c>fallback</c>.
+        /// </summary>
+        /// <param name="shaderName">A Source 2 shader name ending in <c>.vfx</c>, or a renderer shader file name.</param>
+        /// <param name="game">The game the shader is drawn for.</param>
+        /// <returns>The renderer shader name without stage or extension (e.g. <c>hlvr/vr_simple</c>).</returns>
+        public static string GetShaderFileByName(string shaderName, Game game)
         {
             if (ShaderRegistry.Mappings.TryGetValue(shaderName, out var customShaderFile))
             {
@@ -515,13 +569,59 @@ namespace ValveResourceFormat.Renderer.Shaders
             if (!IsVfxShaderName(shaderName))
             {
                 // Not a Valve name, so it is a renderer shader file.
-                // Unknown names throw instead of falling back to 'complex'.
+                // Unknown names throw instead of falling back to 'fallback'.
                 return shaderName.StartsWith(VrfInternalShaderPrefix, StringComparison.Ordinal)
                     ? shaderName[VrfInternalShaderPrefix.Length..]
                     : shaderName;
             }
 
-            return GetBuiltinShaderFileByName(shaderName);
+            return FindShaderFile(shaderName, game) ?? FallbackShaderFile;
+        }
+
+        /// <summary>
+        /// The game folders searched, in this order, for a shader the folder of the current game does not have.
+        /// Earlier games are the best match for an unknown game and for a game without a file of its own.
+        /// </summary>
+        public static readonly IReadOnlyList<Game> GameFallbackOrder =
+        [
+            Game.Dota, Game.Csgo, Game.Citadel, Game.Hlx, Game.Steampal, Game.Vr, Game.Steamtours, Game.Hlvr,
+        ];
+
+        // The shaders of a game are in the folder named after its Game member in lowercase, which is its mod folder
+        private static string GetGameShaderFolder(Game game) => game.ToString().ToLowerInvariant();
+
+        private static string GetShaderFile(string folder, string name)
+            => string.Create(CultureInfo.InvariantCulture, $"{folder}/{name}");
+
+        private static string? FindShaderFile(string shaderName, Game game)
+        {
+            var name = shaderName[..^VfxExtension.Length];
+            var available = Parser.AvailableShaders;
+            List<string> folders = [];
+
+            if (game != Game.Unknown)
+            {
+                folders.Add(GetGameShaderFolder(game));
+            }
+
+            foreach (var fallbackGame in GameFallbackOrder)
+            {
+                folders.Add(GetGameShaderFolder(fallbackGame));
+            }
+
+            folders.Add(CoreShaderFolder);
+
+            foreach (var folder in folders)
+            {
+                var file = GetShaderFile(folder, name);
+
+                if (available.ContainsKey(file))
+                {
+                    return file;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>The file extension of Source 2 shader names (<c>.vfx</c>).</summary>
@@ -531,29 +631,6 @@ namespace ValveResourceFormat.Renderer.Shaders
         {
             return shaderName.EndsWith(VfxExtension, StringComparison.Ordinal);
         }
-
-        // Map Valve's shader names to shader files VRF has
-        private static string GetBuiltinShaderFileByName(string shaderName) => shaderName switch
-        {
-            "sky.vfx" => "sky",
-            "tools_sprite.vfx" => "sprite",
-            "global_lit_simple.vfx" => "global_lit_simple",
-            "vr_black_unlit.vfx" or "csgo_black_unlit.vfx" => "vr_black_unlit",
-            "vr_unlit.vfx" => "vr_unlit",
-            "vr_standard.vfx" => "vr_standard",
-            "water_dota.vfx" => "water",
-            "csgo_water_fancy.vfx" => "water_csgo",
-            "hero.vfx" or "hero_underlords.vfx" => "dota_hero",
-            "multiblend.vfx" => "multiblend",
-            "csgo_effects.vfx" => "csgo_effects",
-            "csgo_environment.vfx" or "csgo_environment_blend.vfx" => "csgo_environment",
-            "environment_blend.vfx" or "environment_layer.vfx" or "environment_simple.vfx" => "environment_blend",
-            "pbr.vfx" => "pbr",
-            "citadel_overlay.vfx" => "citadel_overlay",
-            "cables.vfx" => "particle_cable",
-
-            _ => "complex",
-        };
 
         /// <inheritdoc/>
         public void Dispose()
@@ -637,13 +714,16 @@ namespace ValveResourceFormat.Renderer.Shaders
 
         private static readonly byte[] NewLineArray = "\n"u8.ToArray();
 
-        private static ulong CalculateShaderCacheHash(string shaderName, Dictionary<string, byte> defines, IReadOnlyDictionary<string, byte> arguments)
+        private static ulong CalculateShaderCacheHash(string shaderName, string shaderFileName, Game game, Dictionary<string, byte> defines, IReadOnlyDictionary<string, byte> arguments)
         {
             var hash = new XxHash3();
             hash.Append(MemoryMarshal.AsBytes(shaderName.AsSpan()));
+            hash.Append(MemoryMarshal.AsBytes(shaderFileName.AsSpan()));
+
+            Span<byte> valueSpan = [(byte)game];
+            hash.Append(valueSpan);
 
             var argsOrdered = SortAndFilterArguments(defines, arguments);
-            Span<byte> valueSpan = stackalloc byte[1];
 
             foreach (var (key, value) in argsOrdered)
             {
@@ -671,39 +751,92 @@ namespace ValveResourceFormat.Renderer.Shaders
             // Picks up shader files that were created after startup, including ones in mounted directories
             Parser.RefreshAvailableShaders();
 
-            if (name != null && ShaderParser.ExtensionToProgramType.Keys.Any(ext => name.EndsWith($".{ext}.slang", StringComparison.Ordinal)))
+            var changedFile = name?.Replace(Path.DirectorySeparatorChar, '/');
+            HashSet<string> staleShaders = [];
+
+            foreach (var (shaderFileName, parsed) in ParsedCache)
             {
-                // If a named shader changed (not an include), then we can only reload this shader
-                name = ShaderNameFromPath(name!);
-                ParsedCache.Remove(name!);
-            }
-            else
-            {
-                // Otherwise reload all shaders (common, etc)
-                ParsedCache.Clear();
-                name = null;
+                if (changedFile == null || parsed.IsValueCreated && parsed.Value.SourceFiles.Contains(changedFile))
+                {
+                    staleShaders.Add(shaderFileName);
+                }
             }
 
+            foreach (var shaderFileName in staleShaders)
+            {
+                ParsedCache.Remove(shaderFileName);
+            }
+
+            List<(Shader Shader, Shader Replacement)> compiled = [];
+            List<string> failures = [];
+
+            try
+            {
+                foreach (var shader in CachedShaders.Values)
+                {
+                    if (changedFile != null && !staleShaders.Contains(shader.SourceFile))
+                    {
+                        continue;
+                    }
+
+                    var fileName = GetShaderFileByName(shader.Name, RendererContext.FileLoader.GameInfo.Game);
+                    var parsed = GetOrParseShader(fileName);
+
+                    try
+                    {
+                        compiled.Add((shader, CompileAndLinkShader(shader.Name, fileName, parsed, shader.Parameters, blocking: false)));
+                    }
+                    catch (ShaderCompilerException e)
+                    {
+                        failures.Add(e.Message);
+                    }
+                }
+            }
+            catch
+            {
+                foreach (var (_, replacement) in compiled)
+                {
+                    replacement.Delete();
+                }
+
+                throw;
+            }
+
+            // Compiled as a batch first, so that the driver links them in parallel. A shader whose
+            // replacement fails to compile or link keeps its previous program, so the scene still draws.
             List<Shader> reloaded = [];
 
-            foreach (var shader in CachedShaders.Values)
+            foreach (var (shader, replacement) in compiled)
             {
-                if (name != null && shader.FileName != name)
+                GL.GetProgram(replacement.Program, GetProgramParameterName.LinkStatus, out var linkStatus);
+
+                if (linkStatus == 1)
                 {
+                    shader.ReplaceWith(replacement);
+                    reloaded.Add(shader);
                     continue;
                 }
 
-                var fileName = GetShaderFileByName(shader.Name);
-                var parsed = GetOrParseShader(fileName);
-                var newShader = CompileAndLinkShader(shader.Name, fileName, parsed, shader.Parameters, blocking: false);
-                shader.ReplaceWith(newShader);
-                reloaded.Add(shader);
+                try
+                {
+                    replacement.EnsureLoaded();
+                }
+                catch (ShaderCompilerException e)
+                {
+                    failures.Add(e.Message);
+                }
+
+                replacement.Delete();
             }
 
-            // Compiled as a batch first, so that the driver links them in parallel
             foreach (var shader in reloaded)
             {
                 shader.EnsureLoaded();
+            }
+
+            if (failures.Count > 0)
+            {
+                throw new ShaderCompilerException(string.Join("\n\n", failures));
             }
         }
 #endif

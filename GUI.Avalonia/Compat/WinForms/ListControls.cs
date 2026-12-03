@@ -25,7 +25,17 @@ public sealed class ObjectCollection : IEnumerable<object>
 
     public int Count => items.Count;
 
-    public object this[int index] => items[index];
+    public object this[int index]
+    {
+        get => items[index];
+        set
+        {
+            Dispatcher.UIThread.VerifyAccess();
+            items[index] = value;
+            removed(index);
+            inserted(index, value, false);
+        }
+    }
 
     public int Add(object item) => Add(item, false);
 
@@ -297,4 +307,11 @@ public class CheckedListBox : Control
         ItemCheck?.Invoke(this, new ItemCheckEventArgs(index, newValue ? CheckState.Checked : CheckState.Unchecked, checkedStates[index] ? CheckState.Checked : CheckState.Unchecked));
         checkedStates[index] = newValue;
     }
+}
+
+/// <summary>Holds the constants of the WinForms ListBox that shared code compares list indices with.</summary>
+public static class ListBox
+{
+    /// <summary>The index find methods return when no item matches.</summary>
+    public const int NoMatches = -1;
 }

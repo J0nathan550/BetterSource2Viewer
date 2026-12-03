@@ -543,7 +543,7 @@ namespace GUI
                 for (var depth = 1; depth < packagePaths.Count; depth++)
                 {
                     var nestedPath = packagePaths[depth];
-                    var nestedEntry = packageContext.CurrentPackage!.FindEntry(nestedPath);
+                    var nestedEntry = packageContext.CurrentPackage.FindEntry(nestedPath);
 
                     if (nestedEntry == null)
                     {
@@ -557,7 +557,7 @@ namespace GUI
                     {
                         nestedPackage.OptimizeEntriesForBinarySearch(StringComparison.OrdinalIgnoreCase);
                         nestedPackage.SetFileName(nestedPath);
-                        nestedPackage.Read(packageContext.CurrentPackage!.GetMemoryMappedStreamIfPossible(nestedEntry));
+                        nestedPackage.Read(packageContext.CurrentPackage.GetMemoryMappedStreamIfPossible(nestedEntry));
                         packageContext = new VrfGuiContext(nestedPath, packageContext)
                         {
                             CurrentPackage = nestedPackage
@@ -570,7 +570,7 @@ namespace GUI
                     }
                 }
 
-                var packageFile = packageContext.CurrentPackage!.FindEntry(innerFile)
+                var packageFile = packageContext.CurrentPackage.FindEntry(innerFile)
                     ?? packageContext.CurrentPackage.FindEntry(innerFile + ValveResourceFormat.IO.GameFileLoader.CompiledFileSuffix);
 
                 if (packageFile == null)

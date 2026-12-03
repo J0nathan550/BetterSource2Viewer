@@ -1475,8 +1475,10 @@ internal static class Program
         Dictionary<string, Attachment>? mergedAttachments = null;
         KVObject? meshSkeletonForFallback = null;
 
-        foreach (var name in candidates)
+        // Candidates keep the model's mesh order, so the earliest mesh that has the data supplies it
+        for (var meshIndex = 0; meshIndex < candidates.Count; meshIndex++)
         {
+            var name = candidates[meshIndex];
             Resource? meshResource = null;
             try { meshResource = fileLoader.LoadFileCompiled(name); }
             catch (Exception ex)
@@ -1517,7 +1519,7 @@ internal static class Program
                     if (verbose) Console.Error.WriteLine($"    LoadExternalMorphData('{name}') threw: {ex.Message}");
                 }
 
-                try { model.SetExternalMeshData(mesh); } catch { }
+                try { model.SetExternalMeshData(mesh, meshIndex); } catch { }
 
                 if (morphLoadedHere && summary.FlexControllersMerged == 0)
                 {

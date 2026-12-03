@@ -2,7 +2,7 @@
 
 #pragma IgnoreMaterialData
 
-#include "common/ViewConstants.slang"
+#include "common/view_constants.slang"
 
 #define F_DEBUG_PICKER 0 // VRF: visualize picking IDs with colors
 
@@ -14,12 +14,12 @@
 
 flat in uint sceneObjectId;
 flat in uint meshletId;
-
-uniform uint meshId;
-uniform uint shaderId;
-uniform uint shaderProgramId;
+flat in uint meshId;
 
 #if F_DEBUG_PICKER == 1
+    uniform uint shaderId;
+    uniform uint shaderProgramId;
+
     out vec4 outputColor;
 
     vec4 ColorFromId(uint id, uint offset)

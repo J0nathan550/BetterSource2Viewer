@@ -1,7 +1,5 @@
 using System.Buffers;
-using System.Diagnostics;
 using System.Linq;
-using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using ValveResourceFormat.Particles;
 using ValveResourceFormat.Renderer.Materials;
@@ -9,8 +7,6 @@ using ValveResourceFormat.Renderer.Particles;
 using ValveResourceFormat.ResourceTypes;
 using ValveResourceFormat.ResourceTypes.ModelAnimation;
 using ValveResourceFormat.ResourceTypes.ModelAnimation2;
-using ValveResourceFormat.ResourceTypes.ModelData.Attachments;
-using ValveResourceFormat.Serialization.KeyValues;
 
 namespace ValveResourceFormat.Renderer.SceneNodes
 {
@@ -45,6 +41,9 @@ namespace ValveResourceFormat.Renderer.SceneNodes
 
         private readonly (string Name, string[] Materials)[] materialGroups;
 
+        private float?[] flexControllerOverrides = [];
+        private float[] flexControllerValues = [];
+
         /// <summary>Gets the animation graphs the model is bound to, by identifier and resource name. The first is the default.</summary>
         public IReadOnlyList<(string Identifier, string GraphPath)> AnimationGraphReferences { get; }
 
@@ -59,14 +58,15 @@ namespace ValveResourceFormat.Renderer.SceneNodes
             : base(scene)
         {
             Model = model;
-            materialGroups = model.GetMaterialGroups().ToArray();
+            materialGroups = [.. model.GetMaterialGroups()];
             AnimationGraphReferences = model.AnimGraph2References;
             meshGroups = model.MeshGroups;
             lod = new ModelLodSelector(model.LodInfo);
-            referenceMeshes = model.GetReferenceMeshNamesAndLoD().ToList();
+            referenceMeshes = [.. model.GetReferenceMeshNamesAndLoD()];
 
             boneCount = model.Skeleton.Bones.Length;
             remappingTable = model.BoneRemapTable.Table;
+            slotInverseBindPose = new Matrix4x4[remappingTable.Length];
 
             if (skin != null)
             {
@@ -77,7 +77,7 @@ namespace ValveResourceFormat.Renderer.SceneNodes
 
             LoadMeshes(model);
 
-            AnimationController = new(model.Skeleton, model.FlexControllers);
+            AnimationController = new(model.Skeleton, model.FlexControllers, model.ClothRootPins);
 
             foreach (var skeletonName in model.NmSkeletonRefs)
             {
@@ -94,10 +94,20 @@ namespace ValveResourceFormat.Renderer.SceneNodes
 
             // Read after LoadMeshes, which fills them in from external meshes.
             Attachments = model.Attachments;
+            LightingOriginAttachment = Attachments.GetValueOrDefault("lighting_origin");
             AnimationController.BoneConstraints = new BoneConstraintSolver(model);
 
-            // GetChildFrame already falls back to this node's own world Transform for an empty/
-            // unmatched name - AnimationController.Transform is not it (see its doc comment), so route through here.
+            if (JiggleBoneSolver.Create(model) is { } jiggleBones)
+            {
+                AnimationController.JiggleBones = jiggleBones;
+
+                // Jiggle bones move the skeleton of a model that has no animation to play
+                SetupSkinning();
+                UpdateSkinningActive(hasAnimation: false);
+            }
+
+            // Route through GetChildFrame, which falls back to the world Transform of this node for an empty or unmatched name.
+            // AnimationController.Transform does not (see the doc comment of AnimationController.Transform).
             AnimationController.ResolvePosition = attachmentName => GetChildFrame(attachmentName).Translation;
             AnimationController.AnimationLookup = animationName => Animations.GetValueOrDefault(animationName);
 
@@ -210,10 +220,114 @@ namespace ValveResourceFormat.Renderer.SceneNodes
             base.Delete();
         }
 
+        /// <summary>
+        /// Gets or sets whether a thin model, such as a pane or a door, is lit from the side that faces the camera.
+        /// Its lighting origin moves off the center of the model toward that side.
+        /// </summary>
+        public bool FixupLightingOriginToViewer { get; set; }
+
+        // How far the lighting origin may leave the center of the model
+        private const float MaxViewerLightingOriginOffset = 18f;
+
+        /// <summary>Gets or sets the closed pose of a door. The door is lit from the camera side of that pose.</summary>
+        public (Vector3 Position, Vector3 Normal)? DoorLightingPose { get; set; }
+
+        // The side only changes once the camera is past both the closed plane and a margin around the door as it stands
+        private const float DoorLightingSideMargin = 16f;
+
+        private void UpdateLightingOrigin(Vector3 viewer)
+        {
+            if (FixupLightingOriginToViewer)
+            {
+                UpdateLightingOriginToViewer(viewer);
+            }
+            else if (DoorLightingPose is { } doorPose)
+            {
+                UpdateDoorLightingOrigin(doorPose, viewer);
+            }
+
+            if (LightingOriginAttachment is { } attachment)
+            {
+                LightingOrigin = GetAttachmentTransform(attachment).Translation;
+            }
+        }
+
+        private void UpdateDoorLightingOrigin((Vector3 Position, Vector3 Normal) pose, Vector3 viewer)
+        {
+            var closedSide = Vector3.Dot(viewer - pose.Position, pose.Normal);
+            var doorSide = Vector3.Dot(viewer - BoundingBox.Center, pose.Normal);
+
+            var inFront = LightingOrigin is not { } current
+                ? closedSide > 0f
+                : Vector3.Dot(current - pose.Position, pose.Normal) > 0f
+                    ? closedSide >= 0f || doorSide >= -DoorLightingSideMargin
+                    : closedSide > 0f && doorSide > DoorLightingSideMargin;
+
+            LightingOrigin = pose.Position + pose.Normal * (inFront ? MaxViewerLightingOriginOffset : -MaxViewerLightingOriginOffset);
+        }
+
+        // Where a thin model is lit from. The origin sits in front of the center, along the thinnest axis, on the
+        // viewer's side. Close to the plane, within half its thickness, the side stays as it was so it does not flicker.
+        private void UpdateLightingOriginToViewer(Vector3 viewer)
+        {
+            var localBounds = LocalBoundingBox;
+            var size = localBounds.Max - localBounds.Min;
+            var extents = new Vector3(
+                size.X * Transform.AxisScale(0),
+                size.Y * Transform.AxisScale(1),
+                size.Z * Transform.AxisScale(2));
+
+            var axis = 2;
+
+            if (extents.X < extents.Y)
+            {
+                if (extents.Z > extents.X)
+                {
+                    axis = 0;
+                }
+            }
+            else if (extents.Z > extents.Y)
+            {
+                axis = 1;
+            }
+
+            var localNormal = Vector3.Zero;
+            localNormal[axis] = 1f;
+
+            var normal = Vector3.Normalize(Vector3.TransformNormal(localNormal, Transform));
+            var center = Vector3.Transform(localBounds.Center, Transform);
+            var side = Vector3.Dot(viewer - center, normal);
+            var deadZone = LightingOrigin.HasValue ? extents[axis] * 0.5f : -1f;
+
+            float direction;
+
+            if (side > deadZone)
+            {
+                direction = 1f;
+            }
+            else if (side < -deadZone)
+            {
+                direction = -1f;
+            }
+            else
+            {
+                return;
+            }
+
+            var otherExtent = MathF.Min(extents[(axis + 1) % 3], extents[(axis + 2) % 3]);
+            var offset = MathF.Min(otherExtent * 0.5f, MaxViewerLightingOriginOffset);
+            var origin = center + normal * (direction * offset);
+
+            LightingOrigin = new Vector3(MathF.Floor(origin.X + 0.5f), MathF.Floor(origin.Y + 0.5f), MathF.Floor(origin.Z + 0.5f));
+        }
+
         /// <inheritdoc/>
         public override void Update(Scene.UpdateContext context)
         {
+            UpdateLightingOrigin(context.Camera.Location);
             UpdateAutoLod(context.Camera);
+
+            AnimationController.ModelToWorld = Transform;
 
             bool animationUpdated;
 
@@ -239,18 +353,55 @@ namespace ValveResourceFormat.Renderer.SceneNodes
                 UpdateAnimatedBoundingBox();
             }
 
-            if (AnimationController.AnimationFrame != null)
+            if (AnimationController.FlexValues is { } flexValues)
             {
-                UpdateFlexControllers();
+                PushFlexControllers(flexValues);
             }
         }
 
         /// <summary>
-        /// Pushes the frame's flex controller values, with the constraint driven morphs applied, to every mesh that morphs.
+        /// Sets a flex controller to a value that replaces the one animations give it, as a flex slider does.
         /// </summary>
-        private void UpdateFlexControllers()
+        /// <param name="controller">Index of the flex controller in <see cref="Model.FlexControllers"/>.</param>
+        /// <param name="value">The value, which the flex controller's range clamps.</param>
+        public void SetFlexControllerOverride(int controller, float value)
         {
-            var datas = AnimationController.FlexValues!;
+            var controllerCount = Model.FlexControllers.Length;
+
+            if (flexControllerOverrides.Length != controllerCount)
+            {
+                flexControllerOverrides = new float?[controllerCount];
+                flexControllerValues = new float[controllerCount];
+            }
+
+            flexControllerOverrides[controller] = value;
+
+            PushFlexControllers(AnimationController.FlexValues ?? []);
+        }
+
+        /// <summary>
+        /// Pushes flex controller values, with the overrides applied over them, to every mesh that morphs.
+        /// </summary>
+        private void PushFlexControllers(float[] animatedValues)
+        {
+            var values = animatedValues;
+
+            if (flexControllerOverrides.Length > 0)
+            {
+                for (var i = 0; i < flexControllerOverrides.Length; i++)
+                {
+                    if (flexControllerOverrides[i] is { } overridden)
+                    {
+                        flexControllerValues[i] = overridden;
+                    }
+                    else
+                    {
+                        flexControllerValues[i] = i < animatedValues.Length ? animatedValues[i] : 0f;
+                    }
+                }
+
+                values = flexControllerValues;
+            }
 
             foreach (var renderableMesh in RenderableMeshes)
             {
@@ -259,7 +410,7 @@ namespace ValveResourceFormat.Renderer.SceneNodes
                     continue;
                 }
 
-                if (renderableMesh.FlexStateManager.SetControllerValues(datas))
+                if (renderableMesh.FlexStateManager.SetControllerValues(values))
                 {
                     renderableMesh.FlexStateManager.UpdateComposite();
                     Scene.RendererContext.MorphAtlas.Queue(renderableMesh.FlexStateManager.MorphComposite);
@@ -428,13 +579,16 @@ namespace ValveResourceFormat.Renderer.SceneNodes
 
         private void LoadMeshes(Model model)
         {
+            var modelInverseBindPose = BindPoseModelObject.GetInverseBindPose(model);
+
             // All LoD levels are loaded; the active one is picked at render time.
             foreach (var embeddedMesh in model.GetEmbeddedMeshes())
             {
                 embeddedMesh.Mesh.LoadExternalMorphData(Scene.RendererContext.FileLoader);
-                model.SetExternalMorphData(embeddedMesh.Mesh.MorphData);
+                model.SetExternalMorphData(embeddedMesh.Mesh.MorphData, embeddedMesh.MeshIndex);
 
                 meshRenderers.Add(new RenderableMesh(embeddedMesh.Mesh, embeddedMesh.MeshIndex, Scene, model, materialTable, embeddedMesh.Mesh.MorphData));
+                SetSlotInverseBindPose(model, embeddedMesh.Mesh, embeddedMesh.MeshIndex, modelInverseBindPose);
             }
 
             foreach (var refMesh in referenceMeshes)
@@ -446,9 +600,10 @@ namespace ValveResourceFormat.Renderer.SceneNodes
                 }
 
                 mesh.LoadExternalMorphData(Scene.RendererContext.FileLoader);
-                model.SetExternalMeshData(mesh);
+                model.SetExternalMeshData(mesh, refMesh.MeshIndex);
 
-                meshRenderers.Add(new RenderableMesh(mesh, refMesh.MeshIndex, Scene, model, materialTable));
+                meshRenderers.Add(new RenderableMesh(mesh, refMesh.MeshIndex, Scene, model, materialTable, mesh.MorphData));
+                SetSlotInverseBindPose(model, mesh, refMesh.MeshIndex, modelInverseBindPose);
             }
 
             SetActiveMeshGroups(model.MeshGroups.Defaults);
@@ -479,11 +634,34 @@ namespace ValveResourceFormat.Renderer.SceneNodes
 
             if (activeAnimation != null)
             {
+                // A sequence that does not loop holds its last frame
+                AnimationController.Looping = activeAnimation is not SequenceAnimation { IsLooping: false };
                 SetAnimation(activeAnimation);
                 return true;
             }
 
             return false;
+        }
+
+        /// <summary>Finds the first sequence that is not hidden and plays the named activity.</summary>
+        /// <param name="activityName">The activity name, such as <c>ACT_IDLE</c>.</param>
+        /// <returns>The sequence, or <see langword="null"/> when no sequence plays the activity.</returns>
+        public SequenceAnimation? FindSequenceByActivity(string activityName)
+        {
+            foreach (var animation in Animations.Values)
+            {
+                if (animation is not SequenceAnimation { Hidden: false } sequence)
+                {
+                    continue;
+                }
+
+                if (Array.Exists(sequence.Activities, activity => activity.Name.Equals(activityName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return sequence;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>Activates the given animation instance with a blend-in time, or clears the active animation when <see langword="null"/>.</summary>
@@ -496,19 +674,16 @@ namespace ValveResourceFormat.Renderer.SceneNodes
             AnimationController.SetAnimation(activeAnimation, blendTime, warp);
             UpdateBoundingBox();
 
-            if (activeAnimation != default)
+            UpdateSkinningActive(activeAnimation != default);
+        }
+
+        private void UpdateSkinningActive(bool hasAnimation)
+        {
+            var isPosed = hasAnimation || AnimationController.JiggleBones != null;
+
+            foreach (var renderer in meshRenderers)
             {
-                foreach (var renderer in meshRenderers)
-                {
-                    renderer.SetSkinningActive(IsAnimated);
-                }
-            }
-            else
-            {
-                foreach (var renderer in meshRenderers)
-                {
-                    renderer.SetSkinningActive(false);
-                }
+                renderer.SetSkinningActive(isPosed && IsAnimated);
             }
         }
 
@@ -529,7 +704,7 @@ namespace ValveResourceFormat.Renderer.SceneNodes
                     return null;
                 }
 
-                return AnimationGraph.TryLoad(graphDefinition, fileLoader, clipName => Animations.GetValueOrDefault(clipName) as ClipAnimation);
+                return AnimationGraph.TryLoad(graphDefinition, fileLoader, clipName => Animations.GetValueOrDefault(clipName) as ClipAnimation, Scene.RendererContext.Logger);
             }
             catch (Exception e)
             {
@@ -553,8 +728,8 @@ namespace ValveResourceFormat.Renderer.SceneNodes
         }
 
         /// <summary>
-        /// Plays an animation graph on this model, binding the skinning buffers the same way
-        /// <see cref="SetAnimation"/> does. Pass <see langword="null"/> to detach the graph.
+        /// Plays an animation graph on this model, updating the bounding box and the
+        /// skinning of the meshes. Pass <see langword="null"/> to detach the graph.
         /// </summary>
         /// <param name="graph">The animation graph to play, or <see langword="null"/> to detach.</param>
         public void SetAnimationGraph(IAnimationGraph? graph)
@@ -562,10 +737,7 @@ namespace ValveResourceFormat.Renderer.SceneNodes
             AnimationController.SetAnimationGraph(graph);
             UpdateBoundingBox();
 
-            foreach (var renderer in meshRenderers)
-            {
-                renderer.SetSkinningActive(graph != null && IsAnimated);
-            }
+            UpdateSkinningActive(graph != null);
         }
 
 #if DEBUG

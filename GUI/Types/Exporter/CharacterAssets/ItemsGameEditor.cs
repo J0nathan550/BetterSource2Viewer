@@ -187,7 +187,7 @@ namespace GUI.Types.Exporter.CharacterAssets
 
                 if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
                 {
-                    i = text.IndexOf('\n', i) is var end and >= 0 ? end : text.Length;
+                    i = text.IndexOf('\n', i, StringComparison.Ordinal) is var end and >= 0 ? end : text.Length;
                     continue;
                 }
 
@@ -232,7 +232,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 var token = ReadToken(text, ref i);
 
                 // Conditionals like [$WIN32] follow a value, they are neither a key nor a value
-                if (token.StartsWith('['))
+                if (token.StartsWith('[', StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -302,7 +302,7 @@ namespace GUI.Types.Exporter.CharacterAssets
 
                 if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
                 {
-                    i = text.IndexOf('\n', i) is var end and >= 0 ? end : text.Length;
+                    i = text.IndexOf('\n', i, StringComparison.Ordinal) is var end and >= 0 ? end : text.Length;
                     continue;
                 }
 
@@ -327,7 +327,7 @@ namespace GUI.Types.Exporter.CharacterAssets
 
                 var token = ReadToken(text, ref i);
 
-                if (token.StartsWith('['))
+                if (token.StartsWith('[', StringComparison.Ordinal))
                 {
                     continue;
                 }

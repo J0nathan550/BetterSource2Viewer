@@ -28,6 +28,7 @@ namespace GUI.Forms
 
         public DeadlockHero? SelectedHero => heroListBox.SelectedItem as DeadlockHero;
 
+#pragma warning disable WFO2000 // Every read builds new options on purpose
         public DeadlockHeroExportOptions Options => new()
         {
             Model = modelCheckBox.Checked,
@@ -38,6 +39,7 @@ namespace GUI.Forms
             Voice = voiceCheckBox.Checked,
             IncludeAudio = audioCheckBox.Checked,
         };
+#pragma warning restore WFO2000
 
         /// <summary>The content folder to export into, set once the dialog is confirmed.</summary>
         public string? ContentFolder { get; private set; }

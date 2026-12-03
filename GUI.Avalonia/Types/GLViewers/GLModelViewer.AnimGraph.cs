@@ -330,8 +330,8 @@ namespace GUI.Types.GLViewers
             return (slider, [field]);
         }
 
-        // Starts the unset IDs that are always set at runtime, so a picked graph shows a standing character rather than
-        // nothing: an idle state or action, ground movement, and a direction
+        // Gives unset ID parameters a starting value, since the game always sets them at runtime.
+        // A picked graph then shows a standing character: an idle state or action, ground movement and a direction.
         private static void ApplyStartingParameters(AnimationGraph graph)
         {
             foreach (var paramName in graph.IdParameters.Keys.ToArray())
@@ -525,9 +525,8 @@ namespace GUI.Types.GLViewers
 
             var text = graphDebugText.AsSpan(0, GraphDebugTextCapacity);
             var length = 0;
-            int written;
 
-            text.TryWrite($"AnimGraph2\n", out written);
+            text.TryWrite($"AnimGraph2\n", out var written);
             length += written;
 
             // Inclusive times of the graph and the graphs it references, indented by depth
@@ -710,7 +709,7 @@ namespace GUI.Types.GLViewers
                 }
 
                 var vector = animGraph.VectorParameters[binding.ParameterName];
-                parameterValue = new FrameBone(new Vector3(vector.X, vector.Y, vector.Z), 1f, Quaternion.Identity);
+                parameterValue = new FrameBone(vector.AsVector3(), 1f, Quaternion.Identity);
             }
 
             var characterValue = binding.IsWorldSpace ? parameterValue * animGraph.WorldTransform.Inverse() : parameterValue;

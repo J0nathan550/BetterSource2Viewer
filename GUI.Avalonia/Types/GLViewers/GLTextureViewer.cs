@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -64,7 +65,7 @@ namespace GUI.Types.GLViewers
         const float SpriteRateSliderMax = 4f;
         const float SpriteFpsSliderMax = 60f;
 
-        protected VrfGuiContext VrfGuiContext;
+        protected readonly VrfGuiContext VrfGuiContext;
         private Resource? Resource;
         private SKBitmap? Bitmap;
         private SKSvg? Svg;
@@ -142,7 +143,7 @@ namespace GUI.Types.GLViewers
                     size *= mult;
                 }
 
-                if (SpriteSheetDisplayMode == SpriteSheetDisplay.CropToFrame && TryGetCurrentSpriteFrameRect(out var frameRect))
+                if (SpriteSheetDisplayMode == SpriteSheetDisplay.CropToFrame && TryGetCurrentSpriteFrameRect(out var frameRect, out _))
                 {
                     size *= new Vector2(frameRect.Z - frameRect.X, frameRect.W - frameRect.Y);
                 }
@@ -331,11 +332,10 @@ namespace GUI.Types.GLViewers
                             var depthMip = textureData.Depth >> SelectedMip;
                             var newSelectedDepth = Math.Min(SelectedDepth, depthMip - 1);
 
-                            depthComboBox.BeginUpdate();
+                            using var _ = depthComboBox.SuspendPainting();
                             depthComboBox.Items.Clear();
                             depthComboBox.Items.AddRange(Enumerable.Range(0, depthMip).Select(x => $"#{x}").ToArray());
                             depthComboBox.SelectedIndex = newSelectedDepth;
-                            depthComboBox.EndUpdate();
                         }
 
                         if (softwareDecodeCheckBox != null && softwareDecodeCheckBox.Checked)
@@ -379,8 +379,6 @@ namespace GUI.Types.GLViewers
                             return;
                         }
 
-                        var oldTextureSize = ActualTextureSizeScaled;
-
                         CubemapProjectionType = (CubemapProjection)index;
 
                         TextureScaleChangeTime = 0f;
@@ -411,7 +409,7 @@ namespace GUI.Types.GLViewers
                 decodeFlags = textureData.RetrieveCodecFromResourceEditInfo();
             }
 
-            decodeFlagsListBox = UiControl.AddMultiSelection("Texture Conversion",
+            decodeFlagsListBox = UiControl.AddMultiSelection<string>("Texture Conversion",
                 SetInitialDecodeFlagsState,
                 checkedItemNames =>
                 {
@@ -498,10 +496,7 @@ namespace GUI.Types.GLViewers
                     SpriteCyclePosition = 0f;
                     SetSpriteFrame(spriteSheetData.Sequences[index], 0);
 
-                    if (spriteFrameTrackBar != null)
-                    {
-                        spriteFrameTrackBar.Slider.Value = 0f;
-                    }
+                    spriteFrameTrackBar?.Slider.Value = 0f;
 
                     RecenterTexture();
                 });
@@ -557,10 +552,7 @@ namespace GUI.Types.GLViewers
 
             displayComboBox.SelectedIndex = (int)SpriteSheetDisplayMode;
 
-            if (sequenceComboBox != null)
-            {
-                sequenceComboBox.SelectedIndex = 0;
-            }
+            sequenceComboBox?.SelectedIndex = 0;
 
             SetSpriteFrame(spriteSheetData.Sequences[0], 0);
         }
@@ -573,9 +565,11 @@ namespace GUI.Types.GLViewers
         {
             var isDescriptive = sequence.IsNamed && !uint.TryParse(sequence.Name, out _);
 
+            var frameSuffix = sequence.Frames.Length == 1 ? "frame" : "frames";
+
             return isDescriptive
-                ? $"#{sequence.Id} {sequence.Name} ({sequence.Frames.Length} frames)"
-                : $"#{sequence.Id} ({sequence.Frames.Length} frames)";
+                ? $"#{sequence.Id} {sequence.Name} ({sequence.Frames.Length} {frameSuffix})"
+                : $"#{sequence.Id} ({sequence.Frames.Length} {frameSuffix})";
         }
 
         private void UpdateSpriteAnimationRate()
@@ -600,7 +594,7 @@ namespace GUI.Types.GLViewers
             if (spriteFrameLabel != null)
             {
                 var unit = SpriteAnimateInFps ? "frames/s" : "passes/s";
-                spriteFrameLabel.Text = $"Frame: {frame + 1} / {sequence.Frames.Length}    Rate: {SpriteAnimationRate:0.##} {unit}";
+                spriteFrameLabel.Text = string.Create(CultureInfo.InvariantCulture, $"Frame: {frame + 1} / {sequence.Frames.Length}    Rate: {SpriteAnimationRate:0.##} {unit}");
             }
         }
 
@@ -622,7 +616,7 @@ namespace GUI.Types.GLViewers
             {
                 using var ms = new MemoryStream(panoramaData.Data);
                 var svg = new SKSvg();
-                svg.Load(ms);
+                svg.Load(ms, UntrustedSvg.Parameters);
 
                 SetSvg(svg);
             }
@@ -766,12 +760,10 @@ namespace GUI.Types.GLViewers
         private void SetInitialDecodeFlagsState(CheckedListBox listBox)
         {
             listBox.Items.Clear();
-            var values = Enum.GetValues<TextureCodec>();
 
             var i = 0;
-            for (var flag = 0; flag < values.Length; flag++)
+            foreach (var value in Enum.GetValues<TextureCodec>())
             {
-                var value = (TextureCodec)values.GetValue(flag)!;
                 var name = Enum.GetName(value)!;
 
                 var isCombinedFlag = (value & value - 1) != 0;
@@ -961,7 +953,7 @@ namespace GUI.Types.GLViewers
                 using var lockedGl = MakeCurrent();
 
                 // extract pixels from framebuffer
-                GL.Viewport(0, 0, bitmap.Width, bitmap.Height);
+                GraphicsContext.RenderState.SetViewport(0, 0, bitmap.Width, bitmap.Height);
 
                 var fboFormat = hdr ? GLTextureDecoder.HDRFormat : GLTextureDecoder.LDRFormat;
 
@@ -996,8 +988,8 @@ namespace GUI.Types.GLViewers
                 var readFormat = MaterialLoader.GetImageExportFormat(hdr);
                 GL.ReadPixels(0, 0, bitmap.Width, bitmap.Height, readFormat.ToGLPixelFormat(), readFormat.ToGLPixelType(), pixels);
 
-                Debug.Assert(MainFramebuffer is not null);
-                MainFramebuffer.Bind(FramebufferTarget.Framebuffer);
+                Debug.Assert(Backbuffer is not null);
+                Backbuffer.Bind(FramebufferTarget.Framebuffer);
 
                 var bitmapToReturn = bitmap;
                 bitmap = null;
@@ -1029,7 +1021,7 @@ namespace GUI.Types.GLViewers
             }
         }
 
-        protected void UpdateZoomLabel() => SetMoveSpeedOrZoomLabel($"Zoom: {TextureScale * 100:0.0}% (scroll to change)");
+        protected void UpdateZoomLabel() => SetMoveSpeedOrZoomLabel(string.Create(CultureInfo.InvariantCulture, $"Zoom: {TextureScale * 100:0.0}% (scroll to change)"));
 
         protected override void OnKeyDown(Keys keyData)
         {
@@ -1043,7 +1035,7 @@ namespace GUI.Types.GLViewers
                 return;
             }
 
-            if (keyData == (Keys.Control | Keys.NumPad0) || keyData == (Keys.Control | Keys.D0))
+            if (keyData is (Keys.Control | Keys.NumPad0) or (Keys.Control | Keys.D0))
             {
                 ResetZoom();
                 return;
@@ -1051,13 +1043,13 @@ namespace GUI.Types.GLViewers
 
             Debug.Assert(GLControl != null);
 
-            if (keyData == (Keys.Control | Keys.Add) || keyData == (Keys.Control | Keys.Oemplus))
+            if (keyData is (Keys.Control | Keys.Add) or (Keys.Control | Keys.Oemplus))
             {
                 HandleMouseWheel(1, new System.Drawing.Point(GLControl.PixelWidth / 2, GLControl.PixelHeight / 2), isShiftPressed: false, isCtrlPressed: false);
                 return;
             }
 
-            if (keyData == (Keys.Control | Keys.Subtract) || keyData == (Keys.Control | Keys.OemMinus))
+            if (keyData is (Keys.Control | Keys.Subtract) or (Keys.Control | Keys.OemMinus))
             {
                 HandleMouseWheel(-1, new System.Drawing.Point(GLControl.PixelWidth / 2, GLControl.PixelHeight / 2), isShiftPressed: false, isCtrlPressed: false);
                 return;
@@ -1288,8 +1280,7 @@ namespace GUI.Types.GLViewers
                 CenterPosition();
             }
 
-            Position.X = MathF.Round(Position.X);
-            Position.Y = MathF.Round(Position.Y);
+            Position = Vector2.Round(Position);
         }
 
         private void RecenterTexture()
@@ -1317,6 +1308,12 @@ namespace GUI.Types.GLViewers
                 GLControl.PixelWidth / 2f - ActualTextureSizeScaled.X / 2f,
                 GLControl.PixelHeight / 2f - ActualTextureSizeScaled.Y / 2f
             );
+        }
+
+        protected override void TrimRenderTargets()
+        {
+            base.TrimRenderTargets();
+            RenderUpToDate = false;
         }
 
         protected override void OnResize(int w, int h)
@@ -1520,21 +1517,6 @@ namespace GUI.Types.GLViewers
             {
                 SetupTexture(false);
             }
-
-            UseDefaultFramebuffer();
-        }
-
-        protected void UseDefaultFramebuffer()
-        {
-            if (MainFramebuffer != GLDefaultFramebuffer)
-            {
-                MainFramebuffer?.Delete();
-                MainFramebuffer = GLDefaultFramebuffer;
-            }
-
-            Debug.Assert(MainFramebuffer != null);
-            MainFramebuffer.ClearColor = OpenTK.Mathematics.Color4.White;
-            MainFramebuffer.ClearMask = ClearBufferMask.ColorBufferBit;
         }
 
         protected override void OnFirstPaint()
@@ -1624,17 +1606,14 @@ namespace GUI.Types.GLViewers
 
         private void SyncSpriteFrameToPlayback(SpritesheetData.Sequence sequence, int frame)
         {
-            if (spriteFrameTrackBar != null)
-            {
-                spriteFrameTrackBar.Slider.Value = (float)frame / sequence.Frames.Length;
-            }
+            spriteFrameTrackBar?.Slider.Value = (float)frame / sequence.Frames.Length;
 
             SetSpriteFrameLabel(sequence, frame);
         }
 
         protected override void OnPaint(float frameTime)
         {
-            Debug.Assert(MainFramebuffer is not null);
+            Debug.Assert(Backbuffer is not null);
             Debug.Assert(GLControl is not null);
 
             base.OnPaint(frameTime);
@@ -1671,7 +1650,7 @@ namespace GUI.Types.GLViewers
 
         protected virtual int GetRenderHash()
         {
-            Debug.Assert(MainFramebuffer is not null);
+            Debug.Assert(Backbuffer is not null);
 
             return HashCode.Combine(
                 HashCode.Combine(
@@ -1686,20 +1665,20 @@ namespace GUI.Types.GLViewers
                 SelectedFiltering,
                 VisualizeTiling,
                 ShowLightBackground,
-                MainFramebuffer.Width,
-                MainFramebuffer.Height,
+                Backbuffer.Width,
+                Backbuffer.Height,
                 HashCode.Combine(CurrentSpriteFrame, SelectedSequence, SpriteSheetDisplayMode)
             );
         }
 
         protected virtual void RenderToFramebuffer()
         {
-            Debug.Assert(MainFramebuffer is not null);
+            Debug.Assert(Backbuffer is not null);
             Debug.Assert(GLControl is not null);
 
-            GL.Viewport(0, 0, GLControl.PixelWidth, GLControl.PixelHeight);
-            MainFramebuffer.BindAndClear();
-            Draw(MainFramebuffer);
+            GraphicsContext.RenderState.SetViewport(0, 0, GLControl.PixelWidth, GLControl.PixelHeight);
+            Backbuffer.BindAndClear();
+            Draw(Backbuffer);
         }
 
         protected void InvalidateRender()
@@ -1719,7 +1698,6 @@ namespace GUI.Types.GLViewers
             shader.Use();
 
             shader.SetUniform("g_bTextureViewer", true);
-            shader.SetUniform("g_bShowLightBackground", ShowLightBackground);
             shader.SetUniform("g_vViewportSize", new Vector2(fbo.Width, fbo.Height));
 
             var theme1 = Themer.CurrentTheme == Themer.AppTheme.Dark
@@ -1735,7 +1713,7 @@ namespace GUI.Types.GLViewers
             shader.SetUniform("g_vViewportPosition", position);
             shader.SetUniform("g_flScale", scale);
 
-            shader.SetTexture(0, "g_tInputTexture", texture);
+            shader.SetTexture("g_tInputTexture", texture);
             shader.SetUniform("g_vInputTextureSize", new Vector4(OriginalWidth, OriginalHeight, texture.Depth, texture.NumMipLevels));
             shader.SetUniform("g_nSelectedMip", SelectedMip);
             shader.SetUniform("g_nSelectedDepth", SelectedDepth);
@@ -1752,9 +1730,10 @@ namespace GUI.Types.GLViewers
             GL.DrawArrays(PrimitiveType.Triangles, 0, 3);
         }
 
-        private bool TryGetCurrentSpriteFrameRect(out Vector4 frameRect)
+        private bool TryGetCurrentSpriteFrameRect(out Vector4 frameRect, out Vector4 croppedRect)
         {
             frameRect = new Vector4(0f, 0f, 1f, 1f);
+            croppedRect = frameRect;
 
             if (SpriteSheetData == null)
             {
@@ -1777,6 +1756,7 @@ namespace GUI.Types.GLViewers
 
             var image = frame.Images[0];
             frameRect = new Vector4(image.UncroppedMin.X, image.UncroppedMin.Y, image.UncroppedMax.X, image.UncroppedMax.Y);
+            croppedRect = new Vector4(image.CroppedMin.X, image.CroppedMin.Y, image.CroppedMax.X, image.CroppedMax.Y);
             return true;
         }
 
@@ -1784,19 +1764,16 @@ namespace GUI.Types.GLViewers
         {
             Debug.Assert(shader != null);
 
-            var mode = SpriteSheetDisplay.FullSheet;
+            var mode = SpriteSheetDisplayMode;
 
-            if (captureFullSizeImage || !TryGetCurrentSpriteFrameRect(out var frameRect))
+            if (!TryGetCurrentSpriteFrameRect(out var frameRect, out var croppedRect) || (captureFullSizeImage && mode == SpriteSheetDisplay.OutlineFrame))
             {
-                frameRect = new Vector4(0f, 0f, 1f, 1f);
-            }
-            else
-            {
-                mode = SpriteSheetDisplayMode;
+                mode = SpriteSheetDisplay.FullSheet;
             }
 
             shader.SetUniform("g_nSpriteSheetMode", (int)mode);
             shader.SetUniform("g_vSpriteFrameMinMax", frameRect);
+            shader.SetUniform("g_vSpriteCroppedMinMax", croppedRect);
         }
 
         protected (float Scale, Vector2 Position) GetCurrentPositionAndScale()

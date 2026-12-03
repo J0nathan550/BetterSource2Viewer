@@ -303,8 +303,9 @@ namespace GUI.Types.Exporter
                         continue;
                     }
 
-                    // Same unpacking the .vmat is written with; default textures are left out and keep their materials/default path
-                    var maps = extract.GetTextureUnpackInfos(textureType, texturePath, texture, omitDefaults: true, omitUniforms: true).ToList();
+                    // Same unpacking the .vmat is written with. Default textures are written too, since the .vmat
+                    // names them after their inputs rather than by their source files
+                    var maps = extract.GetTextureUnpackInfos(textureType, texturePath, texture).ToList();
 
                     if (maps.Count == 0)
                     {

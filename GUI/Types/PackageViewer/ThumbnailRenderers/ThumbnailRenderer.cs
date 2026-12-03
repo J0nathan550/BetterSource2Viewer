@@ -73,7 +73,7 @@ internal abstract class ThumbnailRenderer : IDisposable
 
         RendererContext.Logger.LogInformation("Loading scene...");
 
-        // Create TextRenderer (needed for Scene.Update)
+        // Needed for Scene.Update
         textRenderer = new TextRenderer(RendererContext, SceneRenderer.Camera);
         textRenderer.Load();
 
@@ -128,11 +128,6 @@ internal abstract class ThumbnailRenderer : IDisposable
         Framebuffer.GLDefaultFramebuffer.Bind(FramebufferTarget.ReadFramebuffer);
         GL.ReadPixels(0, 0, currentSize, currentSize, PixelFormat.Bgra, PixelType.UnsignedByte, pixels);
 
-        // Flip y
-        using var canvas = new SkiaSharp.SKCanvas(bitmap);
-        canvas.Scale(1, -1, 0, bitmap.Height / 2f);
-        canvas.DrawBitmap(bitmap, new SkiaSharp.SKPoint(), SkiaSharp.SKSamplingOptions.Default);
-
         return bitmap.ToBitmap();
     }
 
@@ -180,21 +175,21 @@ internal abstract class ThumbnailRenderer : IDisposable
 
         SetResource(resource);
 
-        // Initialize scene (creates lighting buffers, octrees, etc.)
+        // Creates lighting buffers, spatial sets, etc.
         SceneRenderer.Scene.Initialize();
 
         RendererContext.MaxTextureSize = size;
         NativeWindow.ClientSize = new(size);
         NativeWindow.Size = new OpenTK.Mathematics.Vector2i(size, size);
-        GL.Viewport(0, 0, size, size);
+        GraphicsContext.RenderState.SetViewport(0, 0, size, size);
         framebuffer.Resize(size, size);
 
         NativeWindow.MakeCurrent();
 
         var updateContext = new Scene.UpdateContext
         {
-            Camera = SceneRenderer!.Camera,
-            TextRenderer = textRenderer!,
+            Camera = SceneRenderer.Camera,
+            TextRenderer = textRenderer,
             Timestep = 0,
         };
 
@@ -206,7 +201,7 @@ internal abstract class ThumbnailRenderer : IDisposable
         SceneRenderer.Render(framebuffer);
         framebuffer.Bind(FramebufferTarget.ReadFramebuffer);
         Framebuffer.GLDefaultFramebuffer.Bind(FramebufferTarget.DrawFramebuffer);
-        SceneRenderer.PostprocessRender(framebuffer, Framebuffer.GLDefaultFramebuffer, flipY: false);
+        SceneRenderer.PostprocessRender(framebuffer, Framebuffer.GLDefaultFramebuffer);
 
         textRenderer.Render(SceneRenderer.Camera);
 

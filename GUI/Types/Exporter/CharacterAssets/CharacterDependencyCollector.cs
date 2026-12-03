@@ -255,6 +255,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         /// default assets, the effects the game shows with the items, the sounds and icons picked, and nothing the game
         /// already has as it is, materials included.
         /// </summary>
+#pragma warning disable WFO2000 // Every read builds new options on purpose
         public static CharacterExportOptions Recommended => new()
         {
             OnlyWhatChanges = true,
@@ -282,6 +283,7 @@ namespace GUI.Types.Exporter.CharacterAssets
             AnimateOwnParts = true,
             SkipUnchangedModels = true,
         };
+#pragma warning restore WFO2000
 
         /// <summary>
         /// What the options add that a hero mod most likely does not need, or that changes more than the hero, to warn

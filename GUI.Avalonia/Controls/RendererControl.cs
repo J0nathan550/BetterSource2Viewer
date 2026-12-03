@@ -155,7 +155,14 @@ sealed class RendererControl : Grid
     public WinForms.CheckedListBox AddMultiSelection(string name, Action<WinForms.CheckedListBox>? initializeCallback, Action<IEnumerable<string>> changeCallback)
         => AddMultiSelectionControl(name, initializeCallback, changeCallback).CheckedListBox;
 
+    public WinForms.CheckedListBox AddMultiSelection<T>(string name, Action<WinForms.CheckedListBox>? initializeCallback, Action<IEnumerable<T>> changeCallback)
+        => AddMultiSelectionControl(name, initializeCallback, changeCallback).CheckedListBox;
+
     public GLViewerMultiSelectionControl AddMultiSelectionControl(string name, Action<WinForms.CheckedListBox>? initializeCallback, Action<IEnumerable<string>> changeCallback)
+        => AddMultiSelectionControl<string>(name, initializeCallback, changeCallback);
+
+    // The list items are of type T, and the callback receives the checked ones as T
+    public GLViewerMultiSelectionControl AddMultiSelectionControl<T>(string name, Action<WinForms.CheckedListBox>? initializeCallback, Action<IEnumerable<T>> changeCallback)
     {
         var selectionControl = new GLViewerMultiSelectionControl(name);
         var listBox = selectionControl.CheckedListBox;
@@ -167,9 +174,9 @@ sealed class RendererControl : Grid
         listBox.ItemCheck += (_, e) =>
         {
             // Manually calculate the new checked items since ItemCheck is called before CheckedItems is updated
-            if (listBox.Items[e.Index] is string changedItem)
+            if (listBox.Items[e.Index] is T changedItem)
             {
-                var checkedItems = listBox.CheckedItems.OfType<string>().ToHashSet();
+                var checkedItems = listBox.CheckedItems.OfType<T>().ToHashSet();
 
                 if (e.NewValue == WinForms.CheckState.Checked)
                 {
@@ -196,8 +203,17 @@ sealed class RendererControl : Grid
     /// <param name="initiallyChecked">Whether the items start checked.</param>
     /// <param name="foldGroups">Whether the groups start folded away, but for a lone item at the top, which lists them.</param>
     public GLViewerTreeSelectionControl AddTreeSelection(string name, IEnumerable<string> paths, Action<IEnumerable<string>> changeCallback, bool initiallyChecked = true, bool foldGroups = false)
+        => AddTreeSelection(name, paths, changeCallback, _ => initiallyChecked, foldGroups);
+
+    /// <summary>
+    /// Adds checkable items nested by their paths, each checked as <paramref name="isChecked"/> says. A group that is
+    /// not one of the paths is checked while every item below it is.
+    /// </summary>
+    /// <param name="isChecked">Whether the item of a path starts checked.</param>
+    /// <inheritdoc cref="AddTreeSelection(string, IEnumerable{string}, Action{IEnumerable{string}}, bool, bool)"/>
+    public GLViewerTreeSelectionControl AddTreeSelection(string name, IEnumerable<string> paths, Action<IEnumerable<string>> changeCallback, Func<string, bool> isChecked, bool foldGroups = false)
     {
-        var selectionControl = new GLViewerTreeSelectionControl(name, paths, initiallyChecked, foldGroups);
+        var selectionControl = new GLViewerTreeSelectionControl(name, paths, isChecked, foldGroups);
         selectionControl.CheckedPathsChanged += changeCallback;
 
         AddControl(selectionControl);
@@ -215,6 +231,109 @@ sealed class RendererControl : Grid
         AddControl(trackBar);
 
         return trackBar;
+    }
+
+    /// <summary>
+    /// Builds a row with the name in the left half and the editor beside it, so stacked rows line up.
+    /// Trailing controls sit at the right end of the editor column.
+    /// </summary>
+    public static Control CreatePropertyRow(string name, Control? editor, params Control[] trailing)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new(0, 1) };
+
+        var label = new TextBlock
+        {
+            Text = name,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        ToolTip.SetTip(label, name);
+        grid.Children.Add(label);
+
+        var editors = new DockPanel { LastChildFill = true };
+        Grid.SetColumn(editors, 1);
+
+        foreach (var control in trailing)
+        {
+            DockPanel.SetDock(control, Avalonia.Controls.Dock.Right);
+            control.Margin = new(4, 0, 0, 0);
+            editors.Children.Add(control);
+        }
+
+        if (editor != null)
+        {
+            editors.Children.Add(editor);
+        }
+
+        grid.Children.Add(editors);
+        return grid;
+    }
+
+    /// <summary>
+    /// A slider over a range and a number field to go beside it, for a property row. Typing a value outside
+    /// the range widens the slider to include it.
+    /// </summary>
+    public static (Control Slider, Control Field) CreateRangedFloatEditor(float value, float min, float max, bool wholeNumbers, Action<float> changeCallback)
+    {
+        var slider = new Avalonia.Controls.Slider
+        {
+            Minimum = Math.Min(min, value),
+            Maximum = Math.Max(max, value),
+            Value = value,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        var field = new NumericUpDown
+        {
+            Minimum = decimal.MinValue,
+            Maximum = decimal.MaxValue,
+            Value = (decimal)value,
+            Increment = wholeNumbers ? 1m : 0.01m,
+            FormatString = wholeNumbers ? "0" : "0.##",
+            ShowButtonSpinner = false,
+            Width = 56,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var syncing = false;
+
+        slider.ValueChanged += (_, e) =>
+        {
+            if (syncing)
+            {
+                return;
+            }
+
+            var newValue = (float)e.NewValue;
+            newValue = wholeNumbers ? MathF.Round(newValue) : newValue;
+
+            syncing = true;
+            field.Value = (decimal)newValue;
+            syncing = false;
+
+            changeCallback(newValue);
+        };
+
+        field.ValueChanged += (_, e) =>
+        {
+            if (syncing || e.NewValue is not { } typed)
+            {
+                return;
+            }
+
+            var newValue = (float)typed;
+
+            syncing = true;
+            slider.Minimum = Math.Min(slider.Minimum, newValue);
+            slider.Maximum = Math.Max(slider.Maximum, newValue);
+            slider.Value = newValue;
+            syncing = false;
+
+            changeCallback(newValue);
+        };
+
+        return (slider, field);
     }
 
     public static Control CreateFloatInput(string name, Action<float> onValChanged, float startValue = 0, float minValue = 0, float maxValue = 1000)
@@ -306,10 +425,10 @@ sealed class RendererControl : Grid
     }
 
     /// <summary>Adds a button that stays pressed while on to the toolbar above the viewport.</summary>
-    public ThemedToggleButton AddToolbarToggle(string text, bool initialChecked, Action<bool> onToggled)
+    public ThemedToggleButton AddToolbarToggle(string text, bool initialChecked, Action<bool> onToggled, bool centered = false)
     {
         var button = new ThemedToggleButton(text) { Checked = initialChecked };
-        AddToolbarItem(button.Native, toolbarLeftItems);
+        AddToolbarItem(button.Native, centered ? toolbarCenterItems : toolbarLeftItems);
         button.Toggled += onToggled;
 
         return button;

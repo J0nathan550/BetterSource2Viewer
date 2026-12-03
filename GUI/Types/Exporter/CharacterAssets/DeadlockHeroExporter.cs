@@ -190,12 +190,15 @@ namespace GUI.Types.Exporter.CharacterAssets
             }
 
             // The model extractor reports what it does on the console
+            // The vendored extractor reports through the console, which goes to the export log while it runs
+#pragma warning disable RS0030
             var originalOut = Console.Out;
             var originalError = Console.Error;
             using var stdOutWriter = new CustomVmdlExporter.LogTextWriter(isError: false, progress);
             using var stdErrWriter = new CustomVmdlExporter.LogTextWriter(isError: true, progress);
             Console.SetOut(stdOutWriter);
             Console.SetError(stdErrWriter);
+#pragma warning restore RS0030
 
             try
             {
@@ -237,8 +240,10 @@ namespace GUI.Types.Exporter.CharacterAssets
             }
             finally
             {
+#pragma warning disable RS0030
                 Console.SetOut(originalOut);
                 Console.SetError(originalError);
+#pragma warning restore RS0030
             }
         }
 

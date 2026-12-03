@@ -172,7 +172,7 @@ namespace GUI.Types.Exporter
         {
             if (filesToExtract.Count == 0)
             {
-                _ = AppMessageDialogs.ShowMessageAsync("There are no files to extract", "Failed to extract", MessageIcon.Warning);
+                _ = AppMessageDialogs.ShowMessageAsync("There are no files to extract.", "Failed to extract", MessageIcon.Warning);
                 return;
             }
 
@@ -416,7 +416,7 @@ namespace GUI.Types.Exporter
 
                 progress.SetProgress(fileFullName);
 
-                var outFilePath = Path.Combine(outputPath, relativeOutPath);
+                var outFilePath = Path.Join(outputPath, relativeOutPath);
 
                 if (outputFormat != null)
                 {
@@ -512,8 +512,6 @@ namespace GUI.Types.Exporter
                 return;
             }
 
-            ContentFile? contentFile = null;
-
             try
             {
                 if (outExtension == ".sound" || outExtension == ".image" || outExtension.EndsWith(GameFileLoader.CompiledFileSuffix, StringComparison.Ordinal))
@@ -530,41 +528,17 @@ namespace GUI.Types.Exporter
                     flatSubfiles = false;
                 }
 
-                if (resource.DataBlock is Texture)
-                {
-                    // Textures compiled as part of a material are exported as images only unless vtex was chosen
-                    contentFile = new TextureExtract(resource) { IgnoreVtexFile = outExtension != ".vtex" }.ToContentFile();
-                }
-                else
-                {
-                    contentFile = FileExtract.Extract(resource, exportData.FileLoader, progress);
-                }
+                // Textures compiled as part of a material are exported as images only unless vtex was chosen
+                using var contentFile = resource.DataBlock is Texture
+                    ? new TextureExtract(resource) { IgnoreVtexFile = outExtension != ".vtex" }.ToContentFile()
+                    : FileExtract.Extract(resource, exportData.FileLoader, progress);
 
                 if (contentFile.Data != null)
                 {
                     await WriteFileAsync(outFilePath, contentFile.Data, cancellationToken).ConfigureAwait(false);
                 }
 
-                foreach (var additionalFile in contentFile.AdditionalFiles)
-                {
-                    extractedFiles.Add(additionalFile.FileName + GameFileLoader.CompiledFileSuffix);
-                    var fileNameOut = additionalFile.FileName;
-                    var flattenThis = flatSubfiles && !additionalFile.KeepFullPath;
-
-                    if (additionalFile.Data != null)
-                    {
-                        if (flattenThis)
-                        {
-                            fileNameOut = Path.GetFileName(fileNameOut);
-                        }
-
-                        await WriteAssetFileAsync(fileNameOut, additionalFile.Data, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    var contentRelativeFolder = flattenThis ? string.Empty : Path.GetDirectoryName(fileNameOut) ?? string.Empty;
-
-                    await ExtractSubfilesAsync(contentRelativeFolder, additionalFile, cancellationToken).ConfigureAwait(false);
-                }
+                await ExtractAdditionalFilesAsync(contentFile, flatSubfiles, cancellationToken).ConfigureAwait(false);
 
                 extractedFiles.Add(inFilePath);
 
@@ -580,9 +554,30 @@ namespace GUI.Types.Exporter
             {
                 ReportFailure(inFilePath, e);
             }
-            finally
+        }
+
+        private async Task ExtractAdditionalFilesAsync(ContentFile contentFile, bool flatSubfiles, CancellationToken cancellationToken)
+        {
+            foreach (var additionalFile in contentFile.AdditionalFiles)
             {
-                contentFile?.Dispose();
+                extractedFiles.Add(additionalFile.FileName + GameFileLoader.CompiledFileSuffix);
+                var fileNameOut = additionalFile.FileName;
+                var flattenThis = flatSubfiles && !additionalFile.KeepFullPath;
+
+                if (additionalFile.Data != null)
+                {
+                    if (flattenThis)
+                    {
+                        fileNameOut = Path.GetFileName(fileNameOut);
+                    }
+
+                    await WriteAssetFileAsync(fileNameOut, additionalFile.Data, cancellationToken).ConfigureAwait(false);
+                }
+
+                var contentRelativeFolder = flattenThis ? string.Empty : Path.GetDirectoryName(fileNameOut) ?? string.Empty;
+
+                await ExtractSubfilesAsync(contentRelativeFolder, additionalFile, cancellationToken).ConfigureAwait(false);
+                await ExtractAdditionalFilesAsync(additionalFile, flatSubfiles, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -591,7 +586,7 @@ namespace GUI.Types.Exporter
             foreach (var contentSubFile in contentFile.SubFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                contentSubFile.FileName = Path.Combine(contentRelativeFolder, contentSubFile.FileName).Replace(Path.DirectorySeparatorChar, '/');
+                contentSubFile.FileName = ContentFile.JoinSubFileName(contentRelativeFolder, contentSubFile.FileName);
 
                 if (extractedFiles.Contains(contentSubFile.FileName))
                 {
@@ -637,6 +632,8 @@ namespace GUI.Types.Exporter
 
         private void EnsureDirectoryExists(string outFilePath)
         {
+            ContentFile.GetPathInsideRoot(OutputPath, Path.GetRelativePath(OutputPath, outFilePath));
+
             var directory = Path.GetDirectoryName(outFilePath);
 
             // Consecutive files usually share a folder, so avoid hitting the filesystem for each one
@@ -654,17 +651,16 @@ namespace GUI.Types.Exporter
             var normalized = userFolder.Replace(Path.DirectorySeparatorChar, '/');
 
             // Chop the longest run of leading asset folders that the user folder already ends with
-            for (var slash = assetName.LastIndexOf('/'); slash > 0; slash = assetName.LastIndexOf('/', slash - 1))
+            for (var slash = assetName.LastIndexOf('/', StringComparison.Ordinal); slash > 0; slash = assetName.LastIndexOf('/', slash - 1, StringComparison.Ordinal))
             {
-                if (normalized.Length >= slash
-                    && normalized.AsSpan(normalized.Length - slash).SequenceEqual(assetName.AsSpan(0, slash))
+                if (normalized.AsSpan().EndsWith(assetName.AsSpan(0, slash))
                     && (normalized.Length == slash || normalized[normalized.Length - slash - 1] == '/'))
                 {
-                    return Path.Combine(userFolder, assetName[(slash + 1)..]);
+                    return Path.Join(userFolder, assetName[(slash + 1)..]);
                 }
             }
 
-            return Path.Combine(userFolder, assetName);
+            return Path.Join(userFolder, assetName);
         }
     }
 }

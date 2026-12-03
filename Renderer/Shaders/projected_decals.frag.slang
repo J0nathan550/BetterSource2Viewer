@@ -1,15 +1,15 @@
 #version 460
 
 #include "common/utils.slang"
-#include "common/features.slang"
+#include "common/shared_combos.slang"
 
 // Set for the pass after the translucent layer, which decals the translucent surfaces in front of the opaque scene
 #define D_TRANSLUCENT_SCENE_DEPTH 0
 
-#define ENABLE_LPV_BLENDING
+#define ENABLE_LPV_BLENDING 1
 
-// Dual source: the destination becomes outputColor + destination * outputMultiplier, one channel at a time,
-// which is the same shape as every decal blend mode, so any mix of them stacks in order in one draw
+// Dual source: the destination becomes outputColor + destination * outputMultiplier, one channel at a time.
+// Every decal blend mode has this shape, so any mix of them stacks in order in one draw
 layout(location = 0, index = 0) out vec4 outputColor;
 layout(location = 0, index = 1) out vec4 outputMultiplier;
 
@@ -134,8 +134,8 @@ uniform sampler2DArray g_tDecalOcclusion; // r = occlusion, g = metalness
 uniform sampler2DArray g_tDecalHeight;
 uniform sampler2DArray g_tDecalSelfIllum; // g = self-illum mask
 
-#include "common/ViewConstants.slang"
-#include "common/LightingConstants.slang"
+#include "common/view_constants.slang"
+#include "common/lighting_constants.slang"
 #include "common/depth.slang"
 
 #if (D_TRANSLUCENT_SCENE_DEPTH == 1)
@@ -152,9 +152,9 @@ uniform sampler2DArray g_tDecalSelfIllum; // g = self-illum mask
 
 uniform uint g_nLightProbeIndex;
 
-ObjectDataStandard GetObjectLightingData()
+uint GetObjectLightingData()
 {
-    return ObjectDataStandard(g_nLightProbeIndex, 0u, 0u, 0u, uvec4(0xFFFFFFFFu));
+    return g_nLightProbeIndex;
 }
 
 // Must be last
@@ -221,7 +221,7 @@ vec4 SampleDecalTriplanar(sampler2DArray textureArray, DecalTexture_t decalTextu
 
 // Blood spreads from its centre as it lands, then dries from its thin edges inward until only the thickest
 // of it is left. Fading it out dries it the rest of the way. Returns the opacity, how dry the blood is, and
-// where its normal and occlusion are read, which sag toward the ground while it is wet.
+// the coordinate its normal and occlusion are read at. That coordinate sags toward the ground while the blood is wet.
 float AgeBlood(float age, float fadeOpacity, vec4 color, vec3 decalCoords, vec3 axisX, vec3 axisY, out vec2 agedCoord, out float dry)
 {
     age = max(age, 0.0);
@@ -376,8 +376,8 @@ void main()
     float roughness = 0.0;
     float occlusion = 0.0;
 
-    // Each layer scales everything under it and adds its own light: the destination by keepDestination,
-    // the merged lit surface by litWeight and the emissive light by itself, which keeps them all in order
+    // Each layer scales everything under it and adds its own light. keepDestination scales the destination,
+    // litWeight the merged lit surface and emissiveColor the emissive light, so all three stay in order
     vec3 keepDestination = vec3(1.0);
     vec3 litWeight = vec3(0.0);
     vec3 emissiveColor = vec3(0.0);
@@ -414,12 +414,12 @@ void main()
             {
                 vec3 toLeft = positionWs - GetScenePosition(fragCoord - vec2(1.0, 0.0));
                 vec3 toRight = GetScenePosition(fragCoord + vec2(1.0, 0.0)) - positionWs;
-                vec3 toBelow = positionWs - GetScenePosition(fragCoord - vec2(0.0, 1.0));
-                vec3 toAbove = GetScenePosition(fragCoord + vec2(0.0, 1.0)) - positionWs;
+                vec3 toAbove = positionWs - GetScenePosition(fragCoord - vec2(0.0, 1.0));
+                vec3 toBelow = GetScenePosition(fragCoord + vec2(0.0, 1.0)) - positionWs;
 
-                positionDdx = dot(toLeft, toLeft) < dot(toRight, toRight) ? toLeft : toRight;
-                positionDdy = dot(toBelow, toBelow) < dot(toAbove, toAbove) ? toBelow : toAbove;
-                geometricNormal = normalize(cross(positionDdx, positionDdy));
+                positionDdx = abs(toLeft.z) < abs(toRight.z) ? toLeft : toRight;
+                positionDdy = abs(toAbove.z) < abs(toBelow.z) ? toAbove : toBelow;
+                geometricNormal = normalize(cross(positionDdy, positionDdx));
 
                 hasSurface = true;
             }
@@ -430,7 +430,6 @@ void main()
 
             vec2 texCoordDdx = vec2(dot(positionDdx, axisX), dot(positionDdx, -axisY)) * 0.5;
             vec2 texCoordDdy = vec2(dot(positionDdy, axisX), dot(positionDdy, -axisY)) * 0.5;
-
 
             // A triplanar decal has no single depth axis to fade along, it fades toward every box face instead
             float fade = material.F_TRIPLANAR_MAPPING || material.F_BLOOD_AGING ? 1.0 : saturate(decalCoords.z * material.Fade.z);
@@ -502,7 +501,7 @@ void main()
 
                 color = SampleDecalTriplanar(g_tDecalColor, material.Color, planeCoords, planeDdx, planeDdy, planeWeights);
 
-                // Without an edge width of its own, it still fades toward its box faces
+                // A decal without an edge width still fades toward the box faces
                 if (material.SurfaceFade.z == 0.0)
                 {
                     color.a *= saturate(8.0 * faceDistance);
@@ -615,7 +614,7 @@ void main()
                     ? SampleDecalTriplanar(g_tDecalSelfIllum, material.SelfIllum, planeCoords, planeDdx, planeDdy, planeWeights)
                     : SampleDecalTexture(g_tDecalSelfIllum, material.SelfIllum, texCoord, texCoordDdx, texCoordDdy);
 
-                // It glows in its own color, as a g-buffer that holds up to ten times the albedo of light
+                // Glows in the albedo color, capped at ten times the albedo, which is the most a g-buffer holds
                 emissiveColor += albedo * min(selfIllum.g * material.SelfIllumScale, 10.0) * opacity;
             }
         }

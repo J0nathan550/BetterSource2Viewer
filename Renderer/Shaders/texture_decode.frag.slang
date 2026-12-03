@@ -91,7 +91,6 @@ vec3 EquirectangularProjection(vec2 vTexCoord)
 // https://wiki.panotools.org/Cubic_Projection
 vec3 CubicProjection(vec2 vTexCoord)
 {
-//   /*
     vec4 vTop = vec4(0, 3, 0, 0);
     vec4 vFront = vec4(2, 5, 1, 6);
     vec4 vBottom = vec4(0, 4, 0, 0);
@@ -111,7 +110,6 @@ vec3 CubicProjection(vec2 vTexCoord)
 uniform bool g_bTextureViewer = false;
 uniform vec3 g_vCheckerboardTheme = vec3(0.9);
 uniform bool g_bCapturingScreenshot = false;
-uniform bool g_bShowLightBackground = false;
 uniform bool g_bVisualizeTiling = false;
 uniform vec2 g_vViewportSize;
 uniform vec2 g_vViewportPosition;
@@ -120,6 +118,7 @@ uniform int g_nChannelSplitMode;
 uniform int g_nCubemapProjectionType;
 uniform int g_nSpriteSheetMode = 0;
 uniform vec4 g_vSpriteFrameMinMax = vec4(0.0, 0.0, 1.0, 1.0);
+uniform vec4 g_vSpriteCroppedMinMax = vec4(0.0, 0.0, 1.0, 1.0);
 
 #define g_bCubeEquiRectangularProjection (g_nCubemapProjectionType == 1)
 #define g_bCubeCubicProjection (g_nCubemapProjectionType == 2)
@@ -146,7 +145,6 @@ vec3 CheckerboardPattern(vec2 vScreenCoords)
 
     vec2 vTexCoord = vScreenCoords * g_vViewportSize / vSizeInPixels;
     vec2 vCell = floor(vTexCoord);
-    vec2 vFrac = fract(vTexCoord);
 
     vec3 vColor = mix(color1, color2, mod(vCell.x + vCell.y, 2.0));
 
@@ -177,7 +175,6 @@ void main()
     {
         if (!g_bCapturingScreenshot)
         {
-            vScreenCoords.y = 1.0 - vScreenCoords.y;
             vBackgroundColor = CheckerboardPattern(vScreenCoords);
         }
 
@@ -251,7 +248,7 @@ void main()
 
     if ((g_nDecodeFlags & HemiOctNormal) != 0)
     {
-        vColor.rgb = PackToColor(hemi_oct_to_float32x3(vec2(vColor.x + vColor.y - 1.003922, vColor.x - vColor.y)));
+        vColor.rgb = PackToColor(HemiOctToFloat32x3(vec2(vColor.x + vColor.y - 1.003922, vColor.x - vColor.y)));
     }
 
     if ((g_nDecodeFlags & NormalizeNormals) != 0)
@@ -289,24 +286,34 @@ void main()
         GetColorIndex(g_nSelectedChannels, 3)
     );
 
-    // Single channel texture write to RGB
-    bool bSingleChannel = (vRemapIndices.yzw == uvec3(0xFF));
-    if (bSingleChannel)
+    vColorOutput = vec4(0, 0, 0, 1);
+    for (uint i = 0u; i < 4u; i++)
     {
-        vColorOutput = vec4(vec3(vColor[vRemapIndices.x]), 1.0);
+        if (vRemapIndices[i] != 0xFF)
+        {
+            vColorOutput[i] = vColor[vRemapIndices[i]];
+        }
     }
-    else
-    {
-        bvec4 bWriteMask = bvec4(vRemapIndices.x != 0xFF, vRemapIndices.y != 0xFF, vRemapIndices.z != 0xFF, vRemapIndices.w != 0xFF);
-        vec4 vRemappedColor = vec4(vColor[vRemapIndices.x], vColor[vRemapIndices.y], vColor[vRemapIndices.z], vColor[vRemapIndices.w]);
 
-        vColorOutput = mix(vec4(0, 0, 0, 1), vRemappedColor, bWriteMask);
-        //vColorOutput = vec4(vColorOutput.rgb, 1.0);
+    // Single channel texture write to RGB
+    if (vRemapIndices.yzw == uvec3(0xFF))
+    {
+        vColorOutput = vec4(vColorOutput.rrr, 1.0);
     }
 
     if (g_bTextureViewer)
     {
         float flBackgroundMix = 1.0;
+
+        if (g_bSpriteSheetCropToFrame)
+        {
+            bool bWithinCroppedArt = all(greaterThanEqual(vTexCoord.xy, g_vSpriteCroppedMinMax.xy)) && all(lessThanEqual(vTexCoord.xy, g_vSpriteCroppedMinMax.zw));
+
+            if (!bWithinCroppedArt)
+            {
+                vColorOutput.a = 0.0;
+            }
+        }
 
         const float flMaxUv = g_bVisualizeTiling ? 2.0 : 1.0;
         vec2 vBoundsCoord = g_bSpriteSheetCropToFrame ? vSheetBoundsCoord : vTexCoord.xy;
@@ -335,8 +342,8 @@ void main()
 
         if (g_bSpriteSheetOutlineFrame)
         {
-            vec2 vMin = g_vSpriteFrameMinMax.xy;
-            vec2 vMax = g_vSpriteFrameMinMax.zw;
+            vec2 vMin = g_vSpriteCroppedMinMax.xy;
+            vec2 vMax = g_vSpriteCroppedMinMax.zw;
             vec2 vThickness = fwidth(vTexCoord.xy) * 1.5;
 
             bool bInsideX = vTexCoord.x >= vMin.x - vThickness.x && vTexCoord.x <= vMax.x + vThickness.x;

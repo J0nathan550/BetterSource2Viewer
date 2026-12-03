@@ -6,7 +6,6 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using GUI.Controls;
-using GUI.Forms;
 using GUI.Types.Exporter;
 using GUI.Types.Exporter.CharacterAssets;
 using GUI.Types.GLViewers;
@@ -53,11 +52,13 @@ namespace GUI
             }
 
             copyFileNameToolStripMenuItem.Visible = !isRootNode;
+            addToBookmarksToolStripMenuItem.Visible = !isRootNode && !isFolderNode;
             openWithDefaultAppToolStripMenuItem.Visible = !isRootNode && !isFolderNode;
             openWithoutViewerToolStripMenuItem.Visible = !isRootNode && !isFolderNode;
             viewAssetInfoToolStripMenuItem.Visible = !isRootNode && !isFolderNode;
             searchInFolderToolStripMenuItem.Visible = isFolderNode && !isRootNode;
 
+            viewPackageMetadataToolStripMenuItem.Visible = isRootNode;
             verifyPackageContentsToolStripMenuItem.Visible = isRootNode;
             recoverDeletedToolStripMenuItem.Visible = isRootNode && !deletedFilesRecovered;
             editThisVpkToolStripMenuItem.Visible = isRootNode && canEdit;
@@ -118,6 +119,14 @@ namespace GUI
             if (GLBaseControl.FindHostedIn(FetchToolstripTabContext(sender)) is GLSceneViewer viewer)
             {
                 viewer.Muted = !viewer.Muted;
+            }
+        }
+
+        private void CopyTabUrlToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            if (FetchToolstripTabContext(sender).Tag is ExportData exportData)
+            {
+                AppClipboard.SetText(exportData.VrfGuiContext.DisplayPath);
             }
         }
 
@@ -242,6 +251,33 @@ namespace GUI
             }
         }
 
+        private void AddToBookmarksToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            var (context, selectedNodes) = GetSelectedItems(sender);
+
+            if (context == null)
+            {
+                return;
+            }
+
+            foreach (var selectedNode in selectedNodes)
+            {
+                if (selectedNode.PackageEntry == null)
+                {
+                    continue;
+                }
+
+                var link = context.GetLocalEntryLink(selectedNode.PackageEntry.GetFullPath());
+
+                if (link != null && !Settings.Config.BookmarkedFiles.Contains(link))
+                {
+                    Settings.Config.BookmarkedFiles.Add(link);
+                }
+            }
+
+            Settings.Save();
+        }
+
         private void OpenWithoutViewerToolStripMenuItem_Click(object sender, EventArgs e)
         {
             var (guiContext, selectedNode) = GetSingleSelectedNode(sender);
@@ -330,11 +366,8 @@ namespace GUI
                 {
                     context.CurrentPackage.ReadEntry(file, out var output, validateCrc: file.CRC32 > 0);
 
-                    var tempPath = $"{Path.GetTempPath()}Source 2 Viewer - {Path.GetFileName(context.CurrentPackage.FileName)} - {file.GetFileName()}";
-                    using (var stream = new FileStream(tempPath, FileMode.Create))
-                    {
-                        stream.Write(output, 0, output.Length);
-                    }
+                    var tempPath = $"{Path.GetTempPath()}Source 2 Viewer - {Path.GetFileName(context.CurrentPackage.FileName)} - {Path.GetFileName(file.GetFileName())}";
+                    File.WriteAllBytes(tempPath, output);
 
                     Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
                 }
@@ -374,6 +407,21 @@ namespace GUI
             {
                 Cursor.Current = Cursors.Default;
             }
+        }
+
+        private void OnViewPackageMetadataToolStripMenuItemClick(object sender, EventArgs e)
+        {
+            var (guiContext, _) = GetSingleSelectedNode(sender);
+
+            if (guiContext?.CurrentPackage == null)
+            {
+                return;
+            }
+
+            var tab = Types.Viewers.PackageMetadata.Create(guiContext);
+            tab.ImageIndex = AppIcons.Icons["VPKMetadata"];
+            mainTabs.TabPages.Add(tab);
+            mainTabs.SelectTab(tab);
         }
 
         private static (VrfGuiContext?, IBetterBaseItem?) GetSingleSelectedNode(object sender)
@@ -468,7 +516,7 @@ namespace GUI
                 }
                 else
                 {
-                    var fileStream = File.OpenRead(exportData.VrfGuiContext.FileName);
+                    var fileStream = File.Open(exportData.VrfGuiContext.FileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
                     try
                     {
@@ -506,7 +554,7 @@ namespace GUI
             }
         }
 
-        private async void RegisterVpkFileAssociationToolStripMenuItem_Click(object sender, EventArgs e) => await SettingsControl.RegisterFileAssociationAsync().ConfigureAwait(true);
+        private async void InstallToolStripMenuItem_Click(object sender, EventArgs e) => await AppInstaller.InstallFromUiAsync().ConfigureAwait(true);
 
         private void OnOpenWelcomeScreenToolStripMenuItem_Click(object sender, EventArgs e)
         {

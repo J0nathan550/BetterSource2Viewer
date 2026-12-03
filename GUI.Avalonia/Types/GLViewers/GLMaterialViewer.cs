@@ -459,7 +459,6 @@ namespace GUI.Types.GLViewers
             {
                 var c = paramName[i];
 
-                // Replace underscores with spaces
                 if (c == '_')
                 {
                     result.Append(' ');
@@ -696,13 +695,13 @@ namespace GUI.Types.GLViewers
 
             foreach (var node in previewObjects.Values)
             {
-                node.LayerEnabled = false;
+                node.Visible = false;
             }
 
             if (Scene != null && previewObjectComboBox.SelectedIndex >= 0)
             {
                 currentPreviewObject = Enum.Parse<PreviewObjectType>(previewObjectComboBox.SelectedItem?.ToString() ?? string.Empty);
-                previewNode.LayerEnabled = true;
+                previewNode.Visible = true;
                 OnFirstPaint();
             }
         }
@@ -746,10 +745,7 @@ namespace GUI.Types.GLViewers
             var colorLabel = RightLabel("Render Color");
             var colorPicker = CreateColorPicker(Colors.White, pickedColor =>
             {
-                if (previewNode != null)
-                {
-                    previewNode.TintAlpha = ColorToVector4(pickedColor);
-                }
+                previewNode?.TintAlpha = ColorToVector4(pickedColor);
             });
             var meshLabel = RightLabel("Render Mesh");
 

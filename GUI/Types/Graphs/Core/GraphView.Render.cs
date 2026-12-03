@@ -108,7 +108,7 @@ partial class GraphView
 
         if (cached.HitPath == null)
         {
-            cached.HitPath = HitTestPaint.GetFillPath(cached.Path!);
+            cached.HitPath = HitTestPaint.GetFillPath(cached.Path);
             cached.HitBounds = cached.HitPath.Bounds;
         }
 
@@ -248,7 +248,7 @@ partial class GraphView
         }
     }
 
-    /// <summary>A box the drawn wire and its hit area stay inside, from its pivots and route without building its path.</summary>
+    /// <summary>Bounds containing the drawn wire and its hit area, computed from the pivots and route without building the path.</summary>
     private SKRect WireReach(GraphWire wire)
     {
         var from = Geometry.PivotOf(wire.From);
@@ -463,7 +463,7 @@ partial class GraphView
         }
 
         var cached = EnsureWirePath(wire);
-        var path = cached.Path!;
+        var path = cached.Path;
 
         var width = GraphMetrics.WireWidth * Math.Max(1f, 1f / zoom);
 

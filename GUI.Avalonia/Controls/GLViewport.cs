@@ -210,11 +210,8 @@ sealed class GLViewport : Control
             return;
         }
 
-        // GL rows are bottom-up
-        using (context.PushTransform(Matrix.CreateScale(1, -1) * Matrix.CreateTranslation(0, bounds.Height)))
-        {
-            context.DrawImage(bitmap, new Rect(bitmap.Size), bounds);
-        }
+        // Frames are read from the viewer's backbuffer, which stores the top row first
+        context.DrawImage(bitmap, new Rect(bitmap.Size), bounds);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)

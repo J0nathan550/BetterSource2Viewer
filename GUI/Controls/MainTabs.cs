@@ -40,11 +40,11 @@ internal class MainTabs : ThemedTabControl
         tooltipTimer.Tick += TooltipTimer_Tick;
     }
 
-    public bool OpenTab(string tabName)
+    public bool OpenTab(string name)
     {
         foreach (TabPage tabPage in TabPages)
         {
-            if (tabPage.Text == tabName)
+            if (tabPage.Name == name)
             {
                 SelectTab(tabPage);
                 return true;
@@ -177,7 +177,7 @@ internal class MainTabs : ThemedTabControl
 
         Log.Info(nameof(MainForm), $"Closing {tab.Text}");
 
-        RenderLoopThread.UnsetIfClosingParentOfCurrentGLControl(tab);
+        RenderLoopThread.UnsetIfInside(tab);
 
         if (isClosingCurrentTab && tabIndex > 0)
         {

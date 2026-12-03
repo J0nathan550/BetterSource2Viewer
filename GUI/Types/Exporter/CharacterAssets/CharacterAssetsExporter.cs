@@ -287,12 +287,15 @@ namespace GUI.Types.Exporter.CharacterAssets
 
             CreateAddonFolders(contentRoot, gameRoot, progress);
 
+            // The vendored extractor reports through the console, which goes to the export log while it runs
+#pragma warning disable RS0030
             var originalOut = Console.Out;
             var originalError = Console.Error;
             using var stdOutWriter = new CustomVmdlExporter.LogTextWriter(isError: false, progress);
             using var stdErrWriter = new CustomVmdlExporter.LogTextWriter(isError: true, progress);
             Console.SetOut(stdOutWriter);
             Console.SetError(stdErrWriter);
+#pragma warning restore RS0030
 
             try
             {
@@ -373,8 +376,10 @@ namespace GUI.Types.Exporter.CharacterAssets
             }
             finally
             {
+#pragma warning disable RS0030
                 Console.SetOut(originalOut);
                 Console.SetError(originalError);
+#pragma warning restore RS0030
             }
         }
 
@@ -1318,7 +1323,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                     }
                     else
                     {
-                        var close = current.LastIndexOf('}');
+                        var close = current.LastIndexOf('}', StringComparison.Ordinal);
                         current = current.Insert(close, block + "\n");
                     }
 
@@ -1341,7 +1346,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 return null;
             }
 
-            var open = text.IndexOf('{', name.Index + name.Length);
+            var open = text.IndexOf('{', name.Index + name.Length, StringComparison.Ordinal);
 
             if (open < 0)
             {
@@ -1379,7 +1384,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         /// </summary>
         private static int GetLineEnd(string text, int index)
         {
-            var end = text.IndexOf('\n', index);
+            var end = text.IndexOf('\n', index, StringComparison.Ordinal);
             return end < 0 ? text.Length : end;
         }
 

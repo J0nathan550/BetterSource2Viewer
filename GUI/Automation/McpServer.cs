@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using GUI.Utils;
+using ValveResourceFormat.Renderer.Entities;
 
 namespace GUI.Automation;
 
@@ -15,7 +16,8 @@ namespace GUI.Automation;
 /// handshake. Every request carries its protocol version, so the server keeps nothing between calls.
 /// </summary>
 /// <remarks>
-/// There is deliberately no sandbox. The tools can open any file that the user can open in the UI.
+/// There is deliberately no sandbox. The tools can open any file that the user can open in the UI,
+/// and eval runs arbitrary code in the viewer process.
 /// This local developer feature listens only when the command line asks for it.
 /// </remarks>
 internal sealed class McpServer : IDisposable
@@ -24,11 +26,11 @@ internal sealed class McpServer : IDisposable
     private const string Meta = "io.modelcontextprotocol/";
 
     private const string Instructions = """
-        Drives the Source 2 Viewer window. The tools open files, move the camera, change sidebar controls, and inspect entities, models and particles. They also pick, trace, read the log and render stats, and take screenshots.
-        A successful call replies with compact JSON that omits null and empty fields. A failed call replies with plain text and isError.
+        Drives the Source 2 Viewer window.
+        A successful call replies with compact JSON that omits null, empty and default fields. A failed call replies with plain text and isError.
         Positions are [x, y, z] in world units. Angles are [pitch, yaw, roll] in degrees, with pitch positive downwards.
-        Tools that take 'tab' default to the active tab and wait for a tab that is still loading. Pass the id from open_file or get_status, since the user can switch tabs.
-        Calls that change the view draw a frame before replying, so the window shows the result even in the background. For repeatable screenshots, pause, then step exact amounts of time. To replay a scene from its start, pause, then reload_tab: a tab loaded while paused holds at time zero until stepped. Auto exposure can still differ by a level between runs, so for pixel-exact comparisons also set the Exposure slider.
+        'tab' defaults to the active tab, which the user can switch, so pass the id from open_file or get_status. A call waits for a tab that is still loading.
+        For repeatable screenshots, pause, then step exact amounts of time. To replay a scene from its start, pause, then reload_tab: a tab loaded while paused holds at time zero until stepped. Auto exposure can still differ by a level between runs, so for pixel-exact comparisons also set the Exposure slider.
         """;
 
     private readonly HttpListener Listener = new();
@@ -40,6 +42,8 @@ internal sealed class McpServer : IDisposable
     {
         Listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         Listener.Start();
+
+        EntitySystem.LogInputs = true;
 
         _ = Task.Run(AcceptLoop);
 
@@ -181,14 +185,10 @@ internal sealed class McpServer : IDisposable
             return (202, null);
         }
 
-        var meta = parameters?["_meta"];
-        var version = (string?)meta?[Meta + "protocolVersion"];
+        // A plain script may leave out the protocol metadata and headers, and then speaks this server's revision
+        var metaVersion = (string?)parameters?["_meta"]?[Meta + "protocolVersion"];
+        var version = metaVersion ?? request.Headers["MCP-Protocol-Version"] ?? ProtocolVersion;
         var toolName = method == "tools/call" ? (string?)parameters?["name"] : null;
-
-        if (version == null || meta?[Meta + "clientCapabilities"] == null)
-        {
-            return (400, Error(id, -32602, $"MCP {ProtocolVersion} needs '{Meta}protocolVersion' and '{Meta}clientCapabilities' in params._meta of every request."));
-        }
 
         if (CheckHeaders(request, method, version, toolName) is { } mismatch)
         {
@@ -242,22 +242,23 @@ internal sealed class McpServer : IDisposable
     }
 
     /// <summary>
-    /// The transport copies the version, method and tool name into headers. They must match the body,
-    /// so that an intermediary that routes on a header and this server that acts on the body agree.
+    /// The transport copies the version, method and tool name into headers. A header that is sent must
+    /// match the body, so that an intermediary that routes on a header and this server that acts on the
+    /// body agree. Without the header, nothing routes on it.
     /// </summary>
     private static string? CheckHeaders(HttpListenerRequest request, string method, string version, string? toolName)
     {
-        if (request.Headers["MCP-Protocol-Version"] != version)
+        if (request.Headers["MCP-Protocol-Version"] is { } headerVersion && headerVersion != version)
         {
             return "MCP-Protocol-Version header does not match params._meta.";
         }
 
-        if (request.Headers["Mcp-Method"] != method)
+        if (request.Headers["Mcp-Method"] is { } headerMethod && headerMethod != method)
         {
             return "Mcp-Method header does not match the method.";
         }
 
-        if (toolName != null && request.Headers["Mcp-Name"] != toolName)
+        if (toolName != null && request.Headers["Mcp-Name"] is { } headerName && headerName != toolName)
         {
             return "Mcp-Name header does not match the tool name.";
         }

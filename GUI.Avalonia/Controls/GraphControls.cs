@@ -10,23 +10,27 @@ internal sealed class ThemedButton : System.Windows.Forms.Control
 {
     private readonly AvaloniaControls.Button button;
 
+    public ThemedButton() : this(string.Empty)
+    {
+    }
+
     /// <param name="repeatWhileHeld">Whether holding the button down keeps clicking it.</param>
     public ThemedButton(string text, Action? onClick = null, bool repeatWhileHeld = false)
         : this(repeatWhileHeld ? new AvaloniaControls.RepeatButton { Content = text } : new AvaloniaControls.Button { Content = text })
     {
         if (onClick != null)
         {
-            Click += onClick;
+            Click += (_, _) => onClick();
         }
     }
 
     private ThemedButton(AvaloniaControls.Button button) : base(button)
     {
         this.button = button;
-        button.Click += (_, _) => Click?.Invoke();
+        button.Click += (_, _) => Click?.Invoke(this, EventArgs.Empty);
     }
 
-    public event Action? Click;
+    public event EventHandler? Click;
 
     public override string Text
     {

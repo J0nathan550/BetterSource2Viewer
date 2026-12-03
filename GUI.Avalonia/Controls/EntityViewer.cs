@@ -192,7 +192,7 @@ namespace GUI.Types.Viewers
                 return true;
             }
 
-            foreach (var prop in entity.Children)
+            foreach (var prop in entity.Properties)
             {
                 if (key.Length > 0 && !prop.Key.Contains(key, StringComparison.OrdinalIgnoreCase))
                 {

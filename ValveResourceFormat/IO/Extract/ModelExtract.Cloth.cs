@@ -456,7 +456,7 @@ partial class ModelExtract
 
         /// <summary>The node's name as the exported skeleton has it, see <see cref="GetExportBoneName"/>.</summary>
         public string GetBoneName(int node)
-            => Names[node].StartsWith('$') && !addedNodes.Contains(node) ? $"_{Names[node][1..]}" : Names[node];
+            => Names[node] is ['$', ..] && !addedNodes.Contains(node) ? $"_{Names[node][1..]}" : Names[node];
 
         public KVObject BuildJoint(int node)
         {

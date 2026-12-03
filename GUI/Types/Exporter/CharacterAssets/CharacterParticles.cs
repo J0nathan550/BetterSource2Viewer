@@ -178,7 +178,7 @@ namespace GUI.Types.Exporter.CharacterAssets
             var heroWords = hero.ShortName.Split('_').ToHashSet(StringComparer.OrdinalIgnoreCase);
             var words = ability.Split('_', StringSplitOptions.RemoveEmptyEntries)
                 .Where(word => word.Length >= 4 && !heroWords.Contains(word))
-                .Select(static word => word.Length > 4 && word.EndsWith('s') ? word[..^1] : word)
+                .Select(static word => word.Length > 4 && word.EndsWith('s', StringComparison.Ordinal) ? word[..^1] : word)
                 .ToList();
 
             if (words.Count > 1)
@@ -193,7 +193,7 @@ namespace GUI.Types.Exporter.CharacterAssets
         private static string GetGroup(List<(string Name, List<string> Words)> abilities, string particle)
         {
             var words = particle.Split('_', StringSplitOptions.RemoveEmptyEntries)
-                .Select(static word => word.Length > 4 && word.EndsWith('s') ? word[..^1] : word)
+                .Select(static word => word.Length > 4 && word.EndsWith('s', StringComparison.Ordinal) ? word[..^1] : word)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var joined = particle.Replace("_", string.Empty, StringComparison.Ordinal);
 

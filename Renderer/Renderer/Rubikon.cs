@@ -1,7 +1,6 @@
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using ValveKeyValue;
 using ValveResourceFormat.ResourceTypes;
 using ValveResourceFormat.ResourceTypes.RubikonPhysics;
 using ValveResourceFormat.ResourceTypes.RubikonPhysics.Shapes;
@@ -101,11 +100,18 @@ public class Rubikon
 
     private int[] HullIndices { get; }
 
-    /// <summary>Initializes <see cref="Rubikon"/> by parsing the mesh and hull shapes from the first part of the physics aggregate data.</summary>
+    /// <summary>Gets the hashes of the surface properties the shapes use, with repeats.</summary>
+    public IEnumerable<uint> SurfacePropertyHashes
+        => Meshes.Concat(Compounds.SelectMany(static compound => compound.Meshes))
+            .SelectMany(static mesh => mesh.SurfacePropertyHashes.Append(mesh.SurfacePropertyHash))
+            .Concat(Hulls.Concat(Compounds.SelectMany(static compound => compound.Hulls)).Select(static hull => hull.SurfacePropertyHash));
+
+    /// <summary>Initializes <see cref="Rubikon"/> by parsing the mesh and hull shapes from one part of the physics aggregate data.</summary>
     /// <param name="physicsData">Source physics aggregate containing shapes and collision attributes.</param>
-    public Rubikon(PhysAggregateData physicsData)
+    /// <param name="partIndex">The part to take the shapes of, in its own space.</param>
+    public Rubikon(PhysAggregateData physicsData, int partIndex = 0)
     {
-        if (physicsData.Parts.Length == 0)
+        if (partIndex >= physicsData.Parts.Length)
         {
             Compounds = [];
             Meshes = [];
@@ -115,42 +121,47 @@ public class Rubikon
             return;
         }
 
-        var worldMeshes = physicsData.Parts[0].Shape.Meshes
-            .ToArray();
-
-        Meshes = new PhysicsMeshData[worldMeshes.Length];
-        var meshIndex = 0;
+        var part = physicsData.Parts[partIndex].Shape;
         var surfacePropertyHashes = physicsData.SurfacePropertyHashes;
 
-        foreach (var mesh in worldMeshes)
+        // Interact tags per collision attribute, read once and shared by the shapes using it
+        var collisionAttributes = physicsData.CollisionAttributes;
+        var interactStrings = new InteractStrings[collisionAttributes.Count];
+
+        for (var i = 0; i < interactStrings.Length; i++)
         {
-            Meshes[meshIndex++] = CreateMeshData(mesh.Shape, physicsData.CollisionAttributes[mesh.CollisionAttributeIndex],
+            interactStrings[i] = GetInteractStrings(collisionAttributes[i]);
+        }
+
+        Meshes = new PhysicsMeshData[part.Meshes.Length];
+        var meshIndex = 0;
+
+        foreach (var mesh in part.Meshes)
+        {
+            Meshes[meshIndex++] = CreateMeshData(mesh.Shape, interactStrings[mesh.CollisionAttributeIndex],
                 surfacePropertyHashes, mesh.SurfacePropertyIndex);
         }
 
         // we want to run player clip traces first because the mesh is much simpler
         Meshes = [.. Meshes.OrderByDescending(m => m.InteractAs.Contains("playerclip"))];
 
-        Hulls = new PhysicsHullData[physicsData.Parts[0].Shape.Hulls.Length];
+        Hulls = new PhysicsHullData[part.Hulls.Length];
         var hullIndex = 0;
-        foreach (var hullDesc in physicsData.Parts[0].Shape.Hulls)
+        foreach (var hullDesc in part.Hulls)
         {
-            Hulls[hullIndex++] = CreateHullData(hullDesc.Shape, physicsData.CollisionAttributes[hullDesc.CollisionAttributeIndex],
+            Hulls[hullIndex++] = CreateHullData(hullDesc.Shape, interactStrings[hullDesc.CollisionAttributeIndex],
                 GetSurfacePropertyHash(surfacePropertyHashes, hullDesc.SurfacePropertyIndex));
         }
 
-        // Build BVH for hulls
         HullIndices = [.. Enumerable.Range(0, Hulls.Length)];
         HullTree = BuildHullBVH();
 
-        Compounds = [.. physicsData.Parts[0].Shape.Compounds.Select(compound => CreateCompoundData(compound, physicsData.CollisionAttributes[compound.CollisionAttributeIndex], surfacePropertyHashes))];
+        Compounds = [.. part.Compounds.Select(compound => CreateCompoundData(compound, interactStrings[compound.CollisionAttributeIndex], surfacePropertyHashes))];
     }
 
-    private static PhysicsMeshData CreateMeshData(ResourceTypes.RubikonPhysics.Shapes.Mesh mesh, KVObject collisionAttributes, uint[] surfacePropertyHashes, int surfacePropertyIndex)
+    private static PhysicsMeshData CreateMeshData(ResourceTypes.RubikonPhysics.Shapes.Mesh mesh, InteractStrings interactStrings, uint[] surfacePropertyHashes, int surfacePropertyIndex)
     {
-        var (interactAs, interactExclude) = GetInteractStrings(collisionAttributes);
-
-        return new PhysicsMeshData(interactAs, interactExclude, [.. mesh.GetVertices()], [.. mesh.GetTriangles()], [.. mesh.ParseNodes()])
+        return new PhysicsMeshData(interactStrings.InteractAs, interactStrings.InteractExclude, [.. mesh.GetVertices()], [.. mesh.GetTriangles()], [.. mesh.ParseNodes()])
         {
             SurfacePropertyHash = GetSurfacePropertyHash(surfacePropertyHashes, surfacePropertyIndex),
             SurfacePropertyHashes = surfacePropertyHashes,
@@ -158,12 +169,10 @@ public class Rubikon
         };
     }
 
-    private static PhysicsHullData CreateHullData(Hull hull, KVObject collisionAttributes, uint surfacePropertyHash)
+    private static PhysicsHullData CreateHullData(Hull hull, InteractStrings interactStrings, uint surfacePropertyHash)
     {
-        var (interactAs, interactExclude) = GetInteractStrings(collisionAttributes);
-
         return new PhysicsHullData(
-            interactAs, interactExclude,
+            interactStrings.InteractAs, interactStrings.InteractExclude,
             hull.Min, hull.Max,
             [.. hull.GetVertexPositions()],
             [.. hull.GetEdges()],
@@ -175,19 +184,18 @@ public class Rubikon
         };
     }
 
-    private static PhysicsCompoundData CreateCompoundData(CompoundDescriptor descriptor, KVObject collisionAttributes, uint[] surfacePropertyHashes)
+    private static PhysicsCompoundData CreateCompoundData(CompoundDescriptor descriptor, InteractStrings interactStrings, uint[] surfacePropertyHashes)
     {
         var surfacePropertyHash = GetSurfacePropertyHash(surfacePropertyHashes, descriptor.SurfacePropertyIndex);
         var compound = descriptor.Shape;
-        var (interactAs, interactExclude) = GetInteractStrings(collisionAttributes);
 
         return new PhysicsCompoundData(
-            interactAs, interactExclude,
+            interactStrings.InteractAs, interactStrings.InteractExclude,
             compound.GetTreeNodes(),
             compound.HullBaseIndex,
             compound.MeshBaseIndex,
-            [.. compound.Hulls.Select(hull => CreateHullData(hull, collisionAttributes, surfacePropertyHash))],
-            [.. compound.Meshes.Select(mesh => CreateMeshData(mesh, collisionAttributes, surfacePropertyHashes, descriptor.SurfacePropertyIndex))]
+            [.. compound.Hulls.Select(hull => CreateHullData(hull, interactStrings, surfacePropertyHash))],
+            [.. compound.Meshes.Select(mesh => CreateMeshData(mesh, interactStrings, surfacePropertyHashes, descriptor.SurfacePropertyIndex))]
         );
     }
 
@@ -198,13 +206,15 @@ public class Rubikon
     /// Older assets carry their tags in m_PhysicsTagStrings instead of m_InteractAsStrings,
     /// and GetArray returns null for absent keys, so both interact arrays need a fallback.
     /// </summary>
-    private static (string[] InteractAs, string[] InteractExclude) GetInteractStrings(KVObject collisionAttributes)
+    private static InteractStrings GetInteractStrings(KVObject collisionAttributes)
     {
         var interactAs = PhysAggregateData.GetInteractAsTags(collisionAttributes);
         var interactExclude = collisionAttributes.GetArray<string>("m_InteractExcludeStrings") ?? [];
 
-        return (interactAs, interactExclude);
+        return new InteractStrings(interactAs, interactExclude);
     }
+
+    private readonly record struct InteractStrings(string[] InteractAs, string[] InteractExclude);
 
     /// <summary>
     /// Ray trace hit result with position, normal, and distance.
@@ -610,7 +620,7 @@ public class Rubikon
     {
         foreach (var plane in hull.Planes)
         {
-            // The nearest point of the box to the hull's inside, so the whole box is out when it is out
+            // Signed distance of the box corner nearest the hull's inside, so when it is outside the plane the whole box is outside
             var nearest = Vector3.Dot(plane.Normal, center) - Vector3.Dot(Vector3.Abs(plane.Normal), halfExtents);
 
             if (nearest - plane.Offset > 0f)
@@ -636,8 +646,7 @@ public class Rubikon
 
         foreach (var hull in Hulls)
         {
-            if (point.X < hull.Min.X || point.Y < hull.Min.Y || point.Z < hull.Min.Z
-                || point.X > hull.Max.X || point.Y > hull.Max.Y || point.Z > hull.Max.Z)
+            if (Vector3.LessThanAny(point, hull.Min) || Vector3.GreaterThanAny(point, hull.Max))
             {
                 continue;
             }
@@ -1118,7 +1127,7 @@ public class Rubikon
     // Solid untagged geometry that closely resembles the render mesh
     internal const string DefaultGeometry = "default";
 
-    // What takes a decal: default geometry, and the glass and fences that bullets pass through
+    // Geometry that takes decals: default geometry, and the glass and fences that bullets pass through
     internal const string DecalGeometry = "decal";
 
     internal const string GrenadeCollisionName = "grenade";
@@ -1129,7 +1138,7 @@ public class Rubikon
 
     internal const string Cs2PlayerCollisionFilter = "player";
 
-    // What the player stands on, without the player clips laid over it, to find the surface underfoot
+    // Geometry the player stands on, without the player clips, to find the surface underfoot
     internal const string FootstepCollisionName = "footstep";
 
     /// <summary>Which shapes a query collides with, decided from each shape's interaction tags.</summary>
@@ -1182,8 +1191,9 @@ public class Rubikon
             return !ContainsString(interactAs, collisionName);
         }
 
-        // Untagged geometry stops everything; a tagged shape only stops what its tags name.
-        if (interactAs.Length == 0)
+        // Untagged geometry stops everything; a tagged shape only stops what its tags name. Older assets tag
+        // plain solid geometry CONTENTS_SOLID, which stops everything as well.
+        if (interactAs.Length == 0 || ContainsString(interactAs, "CONTENTS_SOLID"))
         {
             return false;
         }
@@ -1402,7 +1412,7 @@ public class Rubikon
 
     private static bool RayIntersectsTriangle(in RayTraceContext ray, Vector3 v0, Vector3 v1, Vector3 v2, out float distance)
     {
-        // Möller-Trumbore ray-triangle intersection algorithm
+        // Moller-Trumbore ray-triangle intersection algorithm
         var edge1 = v1 - v0;
         var edge2 = v2 - v0;
         var h = Vector3.Cross(ray.Direction, edge2);
@@ -1544,7 +1554,7 @@ public class Rubikon
                 continue;
             }
 
-            //avoids division early
+            // The sweep never closes the gap on this axis, so return before dividing
             if (min > tracedDistanceAlongAxis)
             {
                 return;
@@ -1662,7 +1672,6 @@ public class Rubikon
             return [];
         }
 
-        // Build BVH recursively
         var nodes = new List<Node>();
         var sortKeys = new float[Hulls.Length];
 
@@ -1676,7 +1685,6 @@ public class Rubikon
         var nodeIndex = nodes.Count;
         nodes.Add(default); // Reserve space for this node
 
-        // Calculate bounding box for this range
         var min = Hulls[hullIndices[start]].Min;
         var max = Hulls[hullIndices[start]].Max;
 
@@ -1687,7 +1695,6 @@ public class Rubikon
             max = Vector3.Max(max, hull.Max);
         }
 
-        // If few enough hulls or max depth reached, make a leaf
         const int MaxHullsPerLeaf = 4;
         if (count <= MaxHullsPerLeaf || depth >= STACK_SIZE)
         {
@@ -1717,19 +1724,15 @@ public class Rubikon
 
         Array.Sort(sortKeys, hullIndices, start, count);
 
-        // Split in the middle
         var leftCount = count / 2;
         var rightCount = count - leftCount;
 
         // Build left child (immediately after parent)
-        var leftChildIndex = nodes.Count;
         BuildHullBVHRecursive(nodes, hullIndices, sortKeys, start, leftCount, depth + 1);
 
-        // Build right child
         var rightChildIndex = nodes.Count;
         BuildHullBVHRecursive(nodes, hullIndices, sortKeys, start + leftCount, rightCount, depth + 1);
 
-        // Update parent node
         var childOffset = (uint)(rightChildIndex - nodeIndex);
         nodes[nodeIndex] = new Node(
             min,

@@ -1034,7 +1034,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                 return null;
             }
 
-            var key = token.StartsWith('#') ? token[1..] : token;
+            var key = token.StartsWith('#', StringComparison.Ordinal) ? token[1..] : token;
 
             return localization.TryGetValue(key, out var text) && text.Length > 0 ? text : null;
         }

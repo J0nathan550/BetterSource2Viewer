@@ -206,7 +206,7 @@ namespace GUI.Types.Exporter.CharacterAssets
                         {
                             if (tokens.Length >= 4)
                             {
-                                string alpha = (tokens[3] == "1" || tokens[3] == "1.0") ? "255" : tokens[3];
+                                string alpha = tokens[3] is "1" or "1.0" ? "255" : tokens[3];
                                 return $"{prefix} {curR}, {curG}, {curB}, {alpha} {suffix}";
                             }
                             else

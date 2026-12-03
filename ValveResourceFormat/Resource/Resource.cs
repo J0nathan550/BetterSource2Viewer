@@ -171,17 +171,10 @@ namespace ValveResourceFormat
         {
             if (disposing)
             {
-                if (FileStream != null)
-                {
-                    FileStream.Dispose();
-                    FileStream = null;
-                }
-
-                if (Reader != null)
-                {
-                    Reader.Dispose();
-                    Reader = null;
-                }
+                FileStream?.Dispose();
+                FileStream = null;
+                Reader?.Dispose();
+                Reader = null;
             }
         }
 
@@ -193,6 +186,11 @@ namespace ValveResourceFormat
         /// <param name="mode">When the blocks are parsed.</param>
         public void Read(string filename, ReadMode mode = ReadMode.Runtime)
         {
+            if (Reader != null)
+            {
+                throw new InvalidOperationException("This resource has already been read.");
+            }
+
             FileName = filename;
             FileStream = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
@@ -211,6 +209,11 @@ namespace ValveResourceFormat
         /// </remarks>
         public void Read(Stream input, bool leaveOpen = false, ReadMode mode = ReadMode.Runtime)
         {
+            if (Reader != null)
+            {
+                throw new InvalidOperationException("This resource has already been read.");
+            }
+
             Reader = new BinaryReader(input, Encoding.UTF8, leaveOpen);
 
             FileSize = Reader.ReadUInt32();
@@ -442,7 +445,6 @@ namespace ValveResourceFormat
 
             for (var i = 0; i < Blocks.Count; i++)
             {
-                // Align to 16 bytes
                 var currentPos = stream.Position;
                 var padding = (16 - currentPos % 16) % 16;
 
@@ -494,7 +496,6 @@ namespace ValveResourceFormat
 
             var end = stream.Position;
 
-            // Update file size
             var fileSize = end - start;
 
             if (fileSize > uint.MaxValue)
@@ -577,6 +578,7 @@ namespace ValveResourceFormat
                 BlockType.MIDX => new MeshIndexBuffer() { Resource = this },
                 BlockType.MADJ => new MeshAdjacencyBuffer() { Resource = this },
                 BlockType.MSLT => new MeshletBuffer() { Resource = this },
+                BlockType.PCRC => new PanoramaImageReferences() { Resource = this },
                 BlockType.CTRL => new BinaryKV3(BlockType.CTRL) { Resource = this },
                 BlockType.MDAT => new Mesh(BlockType.MDAT) { Resource = this },
                 BlockType.INSG => new BinaryKV3(BlockType.INSG) { Resource = this },

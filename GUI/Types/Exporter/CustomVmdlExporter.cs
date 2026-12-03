@@ -186,12 +186,15 @@ namespace GUI.Types.Exporter
         {
             Log.Info(nameof(CustomVmdlExporter), $"Custom VMDL export started to \"{outputPath}\"");
 
+            // The vendored extractor reports through the console, which goes to the export log while it runs
+#pragma warning disable RS0030
             var originalOut = Console.Out;
             var originalError = Console.Error;
             using var stdOutWriter = new LogTextWriter(isError: false, progress);
             using var stdErrWriter = new LogTextWriter(isError: true, progress);
             Console.SetOut(stdOutWriter);
             Console.SetError(stdErrWriter);
+#pragma warning restore RS0030
 
             // Open the source VPK fresh, exactly like the standalone CLI's VPK mode does, instead
             // of reusing the viewer's own shared/cached file loader. That loader's cache and search
@@ -273,8 +276,10 @@ namespace GUI.Types.Exporter
                     resource?.Dispose();
                 }
 
+#pragma warning disable RS0030
                 Console.SetOut(originalOut);
                 Console.SetError(originalError);
+#pragma warning restore RS0030
             }
         }
 

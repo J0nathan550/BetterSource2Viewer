@@ -82,9 +82,8 @@ namespace ValveResourceFormat.ResourceTypes
 
         /// <summary>
         /// Gets <see cref="DynamicParams"/> and <see cref="DynamicTextureParams"/> decompiled to readable source.
-        /// Nothing evaluates them; a parameter driven by one keeps its static baked value.
         /// </summary>
-        public Dictionary<string, string> DynamicExpressions => dynamicExpressions ??= DecompileDynamicExpressions();
+        public Dictionary<string, string> DynamicExpressions => dynamicExpressions ??= GetDynamicExpressions([]);
 
         private Dictionary<string, string>? dynamicExpressions;
 
@@ -108,8 +107,8 @@ namespace ValveResourceFormat.ResourceTypes
         }
 
         /// <summary>
-        /// Loads a material's vertex shader input signature, which maps its DirectX semantics to engine
-        /// ones. Returns <see cref="VsInputSignature.Empty"/> for a material that cannot be loaded.
+        /// Loads a material's vertex shader input signature, which maps DirectX semantics to engine
+        /// semantics. Returns <see cref="VsInputSignature.Empty"/> for a material that cannot be loaded.
         /// </summary>
         /// <param name="fileLoader">Loader for the material resource.</param>
         /// <param name="materialPath">Resource path of the material, e.g. <c>materials/foo.vmat</c>.</param>
@@ -188,13 +187,24 @@ namespace ValveResourceFormat.ResourceTypes
             Data = null;
         }
 
-        private Dictionary<string, string> DecompileDynamicExpressions()
+        /// <summary>
+        /// Decompiles <see cref="DynamicParams"/> and <see cref="DynamicTextureParams"/> like <see cref="DynamicExpressions"/>,
+        /// also naming the attributes and parameters they read from <paramref name="shaderVariableNames"/>.
+        /// </summary>
+        /// <param name="shaderVariableNames">The variable names of the material's shader.</param>
+        /// <returns>The decompiled expressions by parameter name.</returns>
+        public Dictionary<string, string> GetDynamicExpressions(IEnumerable<string> shaderVariableNames)
         {
+            string[] knownNames = [
+                .. IntParams.Keys, .. FloatParams.Keys, .. VectorParams.Keys, .. TextureParams.Keys,
+                .. IntAttributes.Keys, .. FloatAttributes.Keys, .. VectorAttributes.Keys, .. StringAttributes.Keys,
+                .. shaderVariableNames,
+            ];
             var expressions = new Dictionary<string, string>(DynamicParams.Count + DynamicTextureParams.Count);
 
             foreach (var (name, expression) in DynamicParams.Concat(DynamicTextureParams))
             {
-                var vfxEval = new VfxEval(expression, RenderAttributesUsed);
+                var vfxEval = new VfxEval(expression, RenderAttributesUsed, knownNames: knownNames);
                 expressions.Add(name, vfxEval.DynamicExpressionResult.Replace("\n", "\\n", StringComparison.Ordinal));
             }
 
@@ -253,9 +263,9 @@ namespace ValveResourceFormat.ResourceTypes
                 return null;
             }
 
-            using var ms = new MemoryStream(Encoding.UTF8.GetBytes(inputSignatureString));
+            using var stream = new StringStream(inputSignatureString, Encoding.UTF8);
 
-            return KVDocumentExtensions.ParseKV3(ms).Root;
+            return KVDocumentExtensions.ParseKV3(stream).Root;
         }
 
         /// <summary>

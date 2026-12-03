@@ -2,7 +2,7 @@ using Microsoft.Extensions.Logging;
 using ValveResourceFormat.Renderer;
 using ValveResourceFormat.Renderer.Shaders;
 
-internal class ShaderValidator
+internal sealed class ShaderValidator
 {
 #if DEBUG
     private sealed class ConsoleProgress : IProgress<string>
@@ -30,6 +30,7 @@ internal class ShaderValidator
             APIVersion = GLEnvironment.RequiredVersion,
             Flags = OpenTK.Windowing.Common.ContextFlags.ForwardCompatible | OpenTK.Windowing.Common.ContextFlags.Offscreen,
             StartVisible = false,
+            StartFocused = false,
             Title = "Source 2 Viewer Shader Validator"
         });
 

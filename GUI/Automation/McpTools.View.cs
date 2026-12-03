@@ -21,20 +21,21 @@ namespace GUI.Automation;
 /// <summary>Tools that look at and move around what a tab renders.</summary>
 internal sealed partial class McpTools
 {
-    [Tool("Describe a tab without selecting it: its viewer, file and the tools that work on it. For a 3D tab, it also gives the camera, each scene's node count and spawn group, and the map with its entity count.")]
+    [Tool("Describe a tab without selecting it: its file, its viewer and the tools specific to that viewer. A 3D tab adds the camera, its scenes, and the map with its entity count.")]
     private async Task<object> GetInfo(TabPage tab, CancellationToken cancellationToken = default)
     {
         var (description, viewer) = await OnUi(() => (DescribeTab(tab), GLBaseControl.FindHostedIn(tab)), cancellationToken).ConfigureAwait(false);
-        var toolNames = Tools.Values.Where(tool => tool.Target == typeof(TabPage) || tool.Target?.IsInstanceOfType(viewer) == true).Select(static tool => tool.Name).ToList();
+
+        // The tools that take any tab work on all of them
+        var toolNames = Tools.Values.Where(tool => tool.Target?.IsInstanceOfType(viewer) == true).Select(static tool => tool.Name).ToList();
 
         if (viewer is not GLSceneViewer scene)
         {
-            return new { Tab = description, Tools = toolNames };
+            return Merge(description, new { Tools = toolNames });
         }
 
-        return await WithGl<object>(scene, () => new
+        return await WithGl<object>(scene, () => Merge(description, new
         {
-            Tab = description,
             Tools = toolNames,
             Camera = DescribeCamera(scene),
             Scenes = scene.Renderer.Scenes.Select(s => new
@@ -45,20 +46,28 @@ internal sealed partial class McpTools
             }).ToList(),
             Map = (scene as GLWorldViewer)?.LoadedWorld?.MapName,
             Entities = MapEntities(scene)?.Entities.Count,
-        }, cancellationToken).ConfigureAwait(false);
+        }), cancellationToken).ConfigureAwait(false);
     }
 
-    [Tool("Capture what a tab renders: a 3D view as the window shows it without the overlay text, or a whole texture, image or graph. Returns a downscaled JPEG. 'path' also writes the full resolution PNG.")]
+    [Tool("Capture what a tab renders: a 3D view without the overlay text, or a whole texture, image or graph. Returns a JPEG, downscaled when wide.")]
     private static async Task<object> Screenshot(
         GLBaseControl viewer,
-        [Description("Absolute path of a .png file for the full resolution capture.")] string? path = null,
-        [Description("Extra frames to render first, so auto exposure can settle.")][Range(0, 300)] int settleFrames = 2,
-        [Description("On a model, mesh or material tab, draw only the object on a transparent background, as image export does. The inline JPEG shows transparency as black.")] bool transparent = false,
+        [Description("Absolute path of a .png file to also write, at full resolution.")] string? path = null,
+        [Description("Extra frames to render first, so auto exposure settles.")][Range(0, 300)] int settleFrames = 2,
+        [Description("On a model, mesh or material tab, draw only the object on a transparent background, which the JPEG shows as black.")] bool transparent = false,
         [Description("Crop to [x, y, width, height] in render pixels from the top left.")] int[]? region = null,
-        [Description("Factor that shrinks the capture after any 'region', for both the PNG and the inline JPEG.")][Range(0.01d, 1d)] float scale = 1f,
+        [Description("Shrink factor applied after 'region', to the PNG and the JPEG.")][Range(0.01d, 1d)] float scale = 1f,
+        [Description("On a 3D tab, skip post processing as CS2 does with r_csgo_postprocess_enable 0: the output is sRGB(saturate(linear color * exposure)), with the exposure of get_render_stats and no exposure bias, bloom, tonemapping, color correction, gamma or dither. Depth of field stays.")] bool raw = false,
         CancellationToken cancellationToken = default)
     {
         RequireAbsolute(path, nameof(path));
+
+        var postprocess = (viewer as GLSceneViewer)?.Renderer.Postprocess;
+
+        if (raw && postprocess == null)
+        {
+            throw new ArgumentException("'raw' needs a 3D tab, which has post processing.");
+        }
 
         // The captured frames load every texture first, as streaming would given enough time
         var streaming = viewer.RendererContext.TextureStreaming;
@@ -68,6 +77,7 @@ internal sealed partial class McpTools
 
         try
         {
+            postprocess?.RawOutput = raw;
             await RenderFrames(viewer, 1 + settleFrames, cancellationToken, readsPixels: true).ConfigureAwait(false);
 
             // A single node viewer's own capture is its transparent image export
@@ -76,6 +86,13 @@ internal sealed partial class McpTools
         finally
         {
             streaming.Mode = streamingMode;
+            postprocess?.RawOutput = false;
+        }
+
+        // The window would otherwise keep showing the raw frame while it is in the background
+        if (raw)
+        {
+            await RenderLoopThread.DrawFrames(viewer, 1, FrameTimeout, cancellationToken).ConfigureAwait(false);
         }
 
         using var captured = frame ?? throw new ToolException("The viewer has nothing to capture yet.");
@@ -93,30 +110,39 @@ internal sealed partial class McpTools
         using var inline = bitmap.Width > InlineWidth ? Shrink(bitmap, (float)InlineWidth / bitmap.Width) : null;
         using var jpeg = (inline ?? bitmap).Encode(SKEncodedImageFormat.Jpeg, 85);
 
-        return new ImageReply(new { bitmap.Width, bitmap.Height, Path = path }, jpeg.ToArray());
+        return new ImageReply(new { bitmap.Width, bitmap.Height }, jpeg.ToArray());
     }
 
-    [Tool("Compare two image files pixel by pixel, such as screenshots saved with 'path'. Returns how many pixels differ by more than 'threshold' in any channel. It also returns the largest and mean difference, and the box around the differing pixels.", Concurrent = true)]
+    [Tool("Compare two image files pixel by pixel. Counts the pixels that differ by more than 'threshold' in any channel, with the largest and mean difference and the box around them.", Concurrent = true)]
     private static object CompareScreenshots(
         [Description("Absolute path of the first image.")] string a,
-        [Description("Absolute path of the second image, which must have the same size.")] string b,
-        [Description("Largest difference in a channel, from 0 to 255, that still counts as equal.")][Range(0, 255)] int threshold = 0,
-        [Description("Absolute path of a .png file that shows the differing pixels in red over a dimmed copy of the first image.")] string? diff = null)
+        [Description("Absolute path of the second image, of the same size unless 'resize' is true.")] string b,
+        [Description("Largest channel difference, 0 to 255, that still counts as equal.")][Range(0, 255)] int threshold = 0,
+        [Description("Absolute path of a .png file to write: the differing pixels in red over a dimmed 'a'.")] string? diff = null,
+        [Description("Named boxes [x, y, width, height] in pixels of 'a' from the top left, such as {\"sky\": [0, 0, 200, 100]}. Each returns the mean sRGB (0 to 255) and linear (0 to 1) color of both images, and the b/a ratio of each linear channel and of the linear luminance.")] Dictionary<string, int[]>? regions = null,
+        [Description("Scale 'b' to the size of 'a' first.")] bool resize = false,
+        [Description("Absolute path of a .png file to write: 'a', 'b' and the diff side by side.")] string? sideBySide = null)
     {
         RequireAbsolute(diff, nameof(diff));
+        RequireAbsolute(sideBySide, nameof(sideBySide));
 
         using var first = LoadImage(a, nameof(a));
-        using var second = LoadImage(b, nameof(b));
+        using var loadedSecond = LoadImage(b, nameof(b));
+        var sameSize = first.Width == loadedSecond.Width && first.Height == loadedSecond.Height;
 
-        if (first.Width != second.Width || first.Height != second.Height)
+        if (!sameSize && !resize)
         {
-            throw new ToolException($"The images are different sizes: {first.Width}x{first.Height} and {second.Width}x{second.Height}.");
+            throw new ToolException($"The images are different sizes: {first.Width}x{first.Height} and {loadedSecond.Width}x{loadedSecond.Height}. Pass 'resize' true to scale 'b' to the size of 'a'.");
         }
 
+        using var resized = sameSize ? null : Resize(loadedSecond, first.Width, first.Height);
+        var second = resized ?? loadedSecond;
+
         var (width, height) = (first.Width, first.Height);
+        var measured = regions?.ToDictionary(static region => region.Key, region => MeasureRegion(first, second, region.Key, region.Value));
         var firstPixels = first.GetPixelSpan();
         var secondPixels = second.GetPixelSpan();
-        using var marked = diff == null ? null : new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        using var marked = diff != null || sideBySide != null ? new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul)) : null;
         var markedPixels = marked != null ? marked.GetPixelSpan() : default;
 
         var differing = 0;
@@ -167,9 +193,14 @@ internal sealed partial class McpTools
             }
         }
 
-        if (marked != null)
+        if (diff != null)
         {
-            File.WriteAllBytes(diff!, TextureExtract.ToPngImage(marked));
+            File.WriteAllBytes(diff, TextureExtract.ToPngImage(marked!));
+        }
+
+        if (sideBySide != null)
+        {
+            WriteSideBySide(sideBySide, first, second, marked!);
         }
 
         var pixels = (double)width * height;
@@ -178,14 +209,98 @@ internal sealed partial class McpTools
         {
             Width = width,
             Height = height,
+            ResizedFrom = sameSize ? null : new[] { loadedSecond.Width, loadedSecond.Height },
             DifferingPixels = differing,
             DifferingPercent = Math.Round(differing * 100 / pixels, 3),
             MaxDelta = maxDelta,
             MeanDelta = Math.Round(deltaSum / pixels, 3),
             DifferingRegion = differing > 0 ? new[] { minX, minY, maxX - minX + 1, maxY - minY + 1 } : null,
-            Diff = diff,
+            Regions = measured,
         };
     }
+
+    /// <summary>Writes three images of the same size next to each other as a PNG file.</summary>
+    private static void WriteSideBySide(string path, SKBitmap left, SKBitmap middle, SKBitmap right)
+    {
+        var (width, height) = (left.Width, left.Height);
+        using var combined = new SKBitmap(new SKImageInfo(width * 3, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+
+        using (var canvas = new SKCanvas(combined))
+        {
+            canvas.DrawBitmap(left, new SKPoint(0, 0), SKSamplingOptions.Default);
+            canvas.DrawBitmap(middle, new SKPoint(width, 0), SKSamplingOptions.Default);
+            canvas.DrawBitmap(right, new SKPoint(width * 2, 0), SKSamplingOptions.Default);
+        }
+
+        File.WriteAllBytes(path, TextureExtract.ToPngImage(combined));
+    }
+
+    /// <summary>The linear value of each 8 bit sRGB value.</summary>
+    private static readonly float[] SrgbToLinear = [.. Enumerable.Range(0, 256).Select(static value => ColorSpace.SrgbGammaToLinear(new Vector3(value / 255f)).X)];
+
+    /// <summary>The mean colors of a box in two images of the same size, and how the second compares to the first.</summary>
+    private static object MeasureRegion(SKBitmap first, SKBitmap second, string name, int[] region)
+    {
+        var bounds = RegionBounds(region, first.Width, first.Height, $"regions.{name}");
+        var (firstSrgb, firstLinear) = MeanColor(first, bounds);
+        var (secondSrgb, secondLinear) = MeanColor(second, bounds);
+
+        var ratio = new double?[3];
+
+        for (var channel = 0; channel < 3; channel++)
+        {
+            ratio[channel] = Ratio(secondLinear[channel], firstLinear[channel]);
+        }
+
+        return new
+        {
+            A = new { Srgb = Rounded(firstSrgb, 2), Linear = Rounded(firstLinear, 5) },
+            B = new { Srgb = Rounded(secondSrgb, 2), Linear = Rounded(secondLinear, 5) },
+            Ratio = ratio,
+            LuminanceRatio = Ratio(Luminance(secondLinear), Luminance(firstLinear)),
+        };
+    }
+
+    /// <summary>The mean 8 bit sRGB color of a box, and the mean of its pixels converted to linear, as [r, g, b].</summary>
+    private static (double[] Srgb, double[] Linear) MeanColor(SKBitmap bitmap, SKRectI bounds)
+    {
+        var pixels = bitmap.GetPixelSpan();
+        var srgb = new double[3];
+        var linear = new double[3];
+
+        for (var y = bounds.Top; y < bounds.Bottom; y++)
+        {
+            for (var x = bounds.Left; x < bounds.Right; x++)
+            {
+                var offset = (y * bitmap.Width + x) * 4;
+
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var value = pixels[offset + channel];
+                    srgb[channel] += value;
+                    linear[channel] += SrgbToLinear[value];
+                }
+            }
+        }
+
+        var count = (double)bounds.Width * bounds.Height;
+
+        for (var channel = 0; channel < 3; channel++)
+        {
+            srgb[channel] /= count;
+            linear[channel] /= count;
+        }
+
+        return (srgb, linear);
+    }
+
+    private static double Luminance(double[] linear)
+        => MathUtils.LuminanceWeights.X * linear[0] + MathUtils.LuminanceWeights.Y * linear[1] + MathUtils.LuminanceWeights.Z * linear[2];
+
+    /// <summary>The ratio of two values, or null when the divisor is zero.</summary>
+    private static double? Ratio(double value, double divisor) => divisor > 0 ? Math.Round(value / divisor, 4) : null;
+
+    private static double[] Rounded(double[] values, int digits) => [.. values.Select(value => Math.Round(value, digits))];
 
     /// <summary>Decodes an image file into 8 bit RGBA, so two of them compare channel by channel.</summary>
     private static SKBitmap LoadImage(string path, string argument)
@@ -205,20 +320,27 @@ internal sealed partial class McpTools
         }
     }
 
-    private static SKBitmap Crop(SKBitmap bitmap, int[] region)
+    /// <summary>The box of an [x, y, width, height] argument, which must lie inside an image of the given size.</summary>
+    private static SKRectI RegionBounds(int[] region, int width, int height, string argument)
     {
         if (region.Length != 4 || region[2] <= 0 || region[3] <= 0)
         {
-            throw new ArgumentException("'region' must be [x, y, width, height] with a width and height more than zero.");
+            throw new ArgumentException($"'{argument}' must be [x, y, width, height] with a width and height more than zero.");
         }
 
         var bounds = SKRectI.Create(region[0], region[1], region[2], region[3]);
 
-        if (!SKRectI.Create(bitmap.Width, bitmap.Height).Contains(bounds))
+        if (!SKRectI.Create(width, height).Contains(bounds))
         {
-            throw new ArgumentException($"'region' [{string.Join(", ", region)}] is not inside the {bitmap.Width}x{bitmap.Height} capture.");
+            throw new ArgumentException($"'{argument}' [{string.Join(", ", region)}] is not inside the {width}x{height} image.");
         }
 
+        return bounds;
+    }
+
+    private static SKBitmap Crop(SKBitmap bitmap, int[] region)
+    {
+        var bounds = RegionBounds(region, bitmap.Width, bitmap.Height, nameof(region));
         var subset = new SKBitmap();
 
         if (!bitmap.ExtractSubset(subset, bounds))
@@ -235,21 +357,24 @@ internal sealed partial class McpTools
         var width = Math.Max(1, (int)MathF.Round(bitmap.Width * scale));
         var height = Math.Max(1, (int)MathF.Round(bitmap.Height * scale));
 
-        return bitmap.Resize(bitmap.Info.WithSize(width, height), new SKSamplingOptions(SKCubicResampler.Mitchell));
+        return Resize(bitmap, width, height);
     }
+
+    private static SKBitmap Resize(SKBitmap bitmap, int width, int height)
+        => bitmap.Resize(bitmap.Info.WithSize(width, height), new SKSamplingOptions(SKCubicResampler.Mitchell));
 
     /// <summary>Cameras saved by name for the camera tool, with exact values instead of the rounded numbers in its replies.</summary>
     private readonly Dictionary<string, (Vector3 Location, Vector3 Angles, float FieldOfView)> SavedCameras = new(StringComparer.OrdinalIgnoreCase);
 
-    [Tool("Move the camera of a 3D tab at once, without a fly-in, or save it by name. A saved camera restores exactly, in this tab or another. With no arguments, it only reads the camera. Returns the position, angles, field of view, forward direction, and the pixel size of the render area that pick reads.", Redraws = true)]
+    [Tool("Read the camera of a 3D tab, move it at once, or save it by name. 'viewport' is the pixel size of the render area that pick reads.", Redraws = true)]
     private object Camera(
         GLSceneViewer viewer,
         [Description("World position to move to.")] Vector3? position = null,
-        [Description("[pitch, yaw, roll] degrees to face, pitch positive downwards. Pitch stays within 90 degrees either way. Roll is always 0.")] Vector3? angles = null,
+        [Description("[pitch, yaw, roll] degrees to face, pitch positive downwards. Pitch clamps to 90 either way, and roll is always 0.")] Vector3? angles = null,
         [Description("World point to face, instead of 'angles'.")] Vector3? lookAt = null,
         [Description("Field of view in degrees.")][Range(1d, 170d)] float? fov = null,
-        [Description("Name of a camera from 'save' to move to first, with its field of view. The other arguments then change it.")] string? restore = null,
-        [Description("Name to save the camera under after the move. It replaces a camera saved with that name. Saved cameras stay until the viewer quits.")] string? save = null)
+        [Description("Saved camera to move to first, with its field of view. The other arguments then change it.")] string? restore = null,
+        [Description("Name to save the camera under after the move, for any tab, until the viewer quits. It restores exactly.")] string? save = null)
     {
         if (angles != null && lookAt != null)
         {
@@ -322,9 +447,10 @@ internal sealed partial class McpTools
         var picker = viewer.Picker;
         int[]? viewport = null;
 
-        if (picker != null)
+        // The picker shrinks while the tab is hidden, the render area does not
+        if (picker != null && viewer.GLControl != null)
         {
-            viewport = [picker.Texture.Width, picker.Texture.Height];
+            viewport = [viewer.GLControl.Width, viewer.GLControl.Height];
         }
 
         return new
@@ -337,8 +463,8 @@ internal sealed partial class McpTools
         };
     }
 
-    [Tool("Render a tab at an exact pixel size, capped to the window, so you can compare screenshots from two builds. Pass no size to follow the window again.", Redraws = true)]
-    private static object SetViewport(GLBaseControl viewer, [Description("Render width.")][Range(1, int.MaxValue)] int? width = null, [Description("Render height.")][Range(1, int.MaxValue)] int? height = null)
+    [Tool("Render a tab at an exact pixel size, capped to the window, so screenshots of two builds compare. Pass no size to follow the window again.", Redraws = true)]
+    private static object SetViewport(GLBaseControl viewer, [Description("Render width in pixels.")][Range(1, int.MaxValue)] int? width = null, [Description("Render height in pixels.")][Range(1, int.MaxValue)] int? height = null)
     {
         var control = viewer.GLControl ?? throw new ToolException("The viewer has no render area yet.");
 
@@ -349,13 +475,10 @@ internal sealed partial class McpTools
 
         if (width != null && height != null)
         {
+            // A minimized window has no area to cap the size to
+            RestoreMinimized();
+
             var area = control.Parent!.ClientSize;
-
-            if (area.Width == 0 || area.Height == 0)
-            {
-                throw new ToolException("The viewer window is minimized. Restore it.");
-            }
-
             control.Dock = DockStyle.None;
             control.Bounds = new Rectangle(0, 0, Math.Clamp(width.Value, 1, area.Width), Math.Clamp(height.Value, 1, area.Height));
         }
@@ -367,9 +490,9 @@ internal sealed partial class McpTools
         return new { control.Width, control.Height };
     }
 
-    [Tool("Recompile the shaders of every open tab from the source tree and redraw, without a viewer restart. A saved shader file already reloads the shown tab, and tabs opened later compile the saved sources. If that reload fails, the viewer opens a dialog. If this tool fails to compile, it returns the compiler error.", Redraws = true)]
+    [Tool("Recompile the shaders of every open tab from the source tree. Saving a shader file already reloads the shown tab. A compile or link error is returned, and the shaders that failed keep their previous programs.", Redraws = true)]
     private static Task<object> ReloadShaders(
-        [Description("Only reload the shaders built from this file, such as complex.frag.slang. A file without a stage in its name is an include, so it reloads every shader.")] string? name = null,
+        [Description("Only the shaders built from this file, such as complex.frag.slang. A file without a stage in its name is an include, and reloads every shader.")] string? name = null,
         CancellationToken cancellationToken = default)
     {
         if (name != null && ShaderParser.ShaderSourceDirectory is { } sources
@@ -411,7 +534,24 @@ internal sealed partial class McpTools
         }, cancellationToken, TimeSpan.FromMinutes(5));
     }
 
-    [Tool("Render new frames of a 3D tab and return the numbers behind its performance overlays. Counters are the last frame's draw counts and renderer metrics, without zeros. Timings are the CPU and GPU milliseconds of each timed render pass, averaged over the frames, in frame order with depth for nesting. GPU readings arrive a few frames late and not every frame. So each row counts its GPU readings, and a single frame may have none.")]
+    /// <summary>
+    /// Whether the scene's own exposure or the Exposure slider applies, and the linear exposure scalar in
+    /// use. A manual value is the slider's, which applies from the next frame on, and an auto value is
+    /// the last drawn frame's.
+    /// </summary>
+    private static object DescribeExposure(GLSceneViewer viewer)
+    {
+        var postprocess = viewer.Renderer.Postprocess;
+        var manual = postprocess.CustomExposure != -1;
+
+        return new
+        {
+            Mode = manual ? "manual" : "auto",
+            Value = Math.Round(manual ? postprocess.CustomExposure : postprocess.TonemapScalar, 4),
+        };
+    }
+
+    [Tool("Render new frames of a 3D tab and return its performance numbers. 'exposure' is auto while the scene sets it, or manual with the Exposure slider, and its value is the linear scalar applied before tonemapping. 'counters' are the last frame's, without zeros. 'frame' is the spread of the per-frame CPU, GPU, swap wait and swap to swap period. 'timings' are the CPU and GPU milliseconds of each render pass, averaged over the frames with their standard deviation and maximum, in frame order with 'depth' for nesting. GPU readings arrive a few frames late, so 'gpu_samples' counts them and a row may have none.")]
     private static async Task<object> GetRenderStats(
         GLSceneViewer viewer,
         [Description("Frames to average the timings over.")][Range(1, 600)] int frames = 1,
@@ -441,33 +581,57 @@ internal sealed partial class McpTools
         // Not cancellable, because averaging has to stop either way
         var rows = await WithGl(viewer, timings.StopAveraging, CancellationToken.None).ConfigureAwait(false);
         var averaged = timings.AveragedFrames;
+        var (frameCpu, frameGpu, swap, period) = timings.LastFrameDistributions;
+
+        static object? Describe(Timings.FrameDistribution? distribution) => distribution is not { } d ? null : new
+        {
+            Mean = Math.Round(d.Mean, 3),
+            P50 = Math.Round(d.P50, 3),
+            P95 = Math.Round(d.P95, 3),
+            P99 = Math.Round(d.P99, 3),
+            Max = Math.Round(d.Max, 3),
+            StdDev = Math.Round(d.StdDev, 3),
+            d.Samples,
+        };
 
         return new
         {
+            Exposure = DescribeExposure(viewer),
             Counters = viewer.Renderer.PerfStats.Snapshot()
                 .Where(static stat => stat.Value != 0 && double.IsFinite(stat.Value))
                 .ToDictionary(static stat => JsonNamingPolicy.SnakeCaseLower.ConvertName(stat.Key), static stat => Math.Round(stat.Value, 3)),
             Frames = averaged,
+            Frame = new
+            {
+                CpuMs = Describe(frameCpu),
+                GpuMs = Describe(frameGpu),
+                SwapMs = Describe(swap),
+                PeriodMs = Describe(period),
+            },
             Timings = rows.Select(row => new
             {
                 row.Name,
                 Depth = NonZero(row.Depth),
                 CpuMs = Math.Round(row.CpuMs, 3),
+                CpuSd = Math.Round(row.CpuStdDev, 3),
+                CpuMax = Math.Round(row.CpuMax, 3),
                 GpuMs = row.GpuMs.HasValue ? Math.Round(row.GpuMs.Value, 3) : (double?)null,
-                row.GpuSamples,
+                GpuSd = row.GpuStdDev.HasValue ? Math.Round(row.GpuStdDev.Value, 3) : (double?)null,
+                GpuMax = row.GpuMax.HasValue ? Math.Round(row.GpuMax.Value, 3) : (double?)null,
+                GpuSamples = NonZero(row.GpuSamples),
                 CpuSamples = row.CpuSamples != averaged ? row.CpuSamples : (int?)null,
             }).ToList(),
         };
     }
 
-    [Tool("Move the camera of a 3D tab at once to frame an entity, a node or a box, from a point with a clear view. With none of them, it frames the whole scene. 'select' also selects the entity or node and enables its layer and physics group, as a double click in the entity list does.", Redraws = true)]
+    [Tool("Move the camera of a 3D tab at once to frame an entity, a node or a box, or the whole scene with none of them.", Redraws = true)]
     private async Task<object> Frame(
         GLSceneViewer viewer,
-        [Description("Entity id from find_entities or pick.")] int? entity = null,
-        [Description("Node id from pick or get_entity.")] int? node = null,
-        [Description("One corner of a world box to frame, with 'max'.")] Vector3? min = null,
+        [Description("Entity id.")] int? entity = null,
+        [Description("Node id.")] int? node = null,
+        [Description("One corner of a world box, with 'max'.")] Vector3? min = null,
         [Description("Opposite corner of the box.")] Vector3? max = null,
-        [Description("Select the entity or node.")] bool select = false,
+        [Description("Also select the entity or node and enable its layer and physics group. 'selected' is its node id.")] bool select = false,
         CancellationToken cancellationToken = default)
     {
         var hasBox = min != null || max != null;
@@ -498,10 +662,9 @@ internal sealed partial class McpTools
             throw new ArgumentException("Pass both 'min' and 'max'.");
         }
 
-        var (entities, data, target, bounds) = await WithGl(viewer, () =>
+        var (data, target, bounds) = await WithGl(viewer, () =>
         {
-            var mapEntities = MapEntities(viewer);
-            var entityData = EntityData(mapEntities, entity);
+            var entityData = EntityData(MapEntities(viewer), entity);
             SceneNode? framed = null;
             AABB box;
 
@@ -524,7 +687,7 @@ internal sealed partial class McpTools
                 box = SceneBounds(viewer) ?? throw new ToolException("Nothing in the scene has bounds to frame.");
             }
 
-            return (mapEntities, entityData, framed, box);
+            return (entityData, framed, box);
         }, cancellationToken).ConfigureAwait(false);
 
         var selected = select ? target : null;
@@ -570,7 +733,7 @@ internal sealed partial class McpTools
                 Camera = DescribeCamera(viewer),
                 bounds.Center,
                 bounds.Size,
-                Selected = selected == null ? null : DescribeNode(viewer, entities, selected),
+                Selected = selected == null ? (int?)null : NodeIds.IdOf(selected),
             };
         }, cancellationToken).ConfigureAwait(false);
     }

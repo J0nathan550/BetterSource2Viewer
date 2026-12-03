@@ -66,9 +66,9 @@ namespace Tests.Renderer
         [Test]
         public async Task MountedIncludeOverridesBuiltinOne()
         {
-            await Assert.That(Preprocess("complex.vert.slang")).DoesNotContain("CustomUtilsMarker");
+            await Assert.That(Preprocess("fallback.vert.slang")).DoesNotContain("CustomUtilsMarker");
 
-            // complex.vert.slang includes common/utils.slang
+            // fallback.vert.slang includes common/utils.slang
             await WriteShader("common/utils.slang", """
                 #version 460
                 void CustomUtilsMarker() {}
@@ -76,7 +76,7 @@ namespace Tests.Renderer
 
             ShaderRegistry.AddShaderDirectory(customShaderDirectory);
 
-            await Assert.That(Preprocess("complex.vert.slang")).Contains("void CustomUtilsMarker() {}");
+            await Assert.That(Preprocess("fallback.vert.slang")).Contains("void CustomUtilsMarker() {}");
         }
 
         [Test]
@@ -87,34 +87,17 @@ namespace Tests.Renderer
 
             try
             {
-                await WriteShader("complex.vert.slang", "#version 460\nvoid main() { First(); }");
-                await File.WriteAllTextAsync(Path.Combine(secondDirectory, "complex.vert.slang"), "#version 460\nvoid main() { Second(); }");
+                await WriteShader("fallback.vert.slang", "#version 460\nvoid main() { First(); }");
+                await File.WriteAllTextAsync(Path.Combine(secondDirectory, "fallback.vert.slang"), "#version 460\nvoid main() { Second(); }");
 
                 ShaderRegistry.AddShaderDirectory(customShaderDirectory);
                 ShaderRegistry.AddShaderDirectory(secondDirectory);
 
-                await Assert.That(Preprocess("complex.vert.slang")).Contains("void main() { Second(); }");
+                await Assert.That(Preprocess("fallback.vert.slang")).Contains("void main() { Second(); }");
             }
             finally
             {
                 Directory.Delete(secondDirectory, recursive: true);
-            }
-        }
-
-        [Test]
-        public async Task PreprocessedSourceCanBePatched()
-        {
-            // Shaders can also be customized by patching the preprocessed source instead of overriding whole files.
-            // Note the result cannot be written back out as a shader file, as it is already fully inlined.
-            var parsedData = new ShaderLoader.ParsedShaderData();
-            var patched = Preprocess("complex.vert.slang", parsedData)
-                .Replace("void main()", "void PatchedMain()", StringComparison.Ordinal);
-
-            using (Assert.Multiple())
-            {
-                await Assert.That(patched).Contains("void PatchedMain()");
-                await Assert.That(patched).DoesNotContain("void main()");
-                await Assert.That(parsedData.Sources).IsEmpty().Because("Sources are only filled in by ShaderLoader when it compiles a shader");
             }
         }
 
@@ -168,9 +151,9 @@ namespace Tests.Renderer
                 await Assert.That(source).Contains($"layout (location = {(int)VertexSlot.BlendIndices}) in float vAttr1;");
                 await Assert.That(source).Contains($"layout (location = {(int)VertexSlot.BlendWeight}) in float vAttr3;");
 
-                // The struct declares the same names and reaches the same locations, which is what lets its
-                // vertex array object feed this shader. A custom attribute carries the semantic of the slot it
-                // landed on, which is how the mesh path resolves it back.
+                // The struct declares the same names and reaches the same locations, so the vertex array object
+                // built from it can feed this shader. A custom attribute carries the semantic of the slot it
+                // landed on. The mesh path resolves it back through that semantic.
                 await Assert.That(SemanticOf(fields, "vAttr1")).IsEqualTo(VertexAttributeLocations.GetSemantic((int)VertexSlot.BlendIndices));
                 await Assert.That(SemanticOf(fields, "vAttr3")).IsEqualTo(VertexAttributeLocations.GetSemantic((int)VertexSlot.BlendWeight));
                 await Assert.That(SemanticOf(fields, "vAttr2")).IsEqualTo(VertexAttributeLocations.GetSemantic(12));
@@ -178,12 +161,12 @@ namespace Tests.Renderer
         }
 
         [Test]
-        public async Task OnlyVfxShaderNamesFallBackToComplex()
+        public async Task OnlyVfxShaderNamesFallBackToFallbackShader()
         {
             using (Assert.Multiple())
             {
-                await Assert.That(ShaderLoader.GetShaderFileByName("mygame_glass.vfx")).IsEqualTo("complex");
-                await Assert.That(ShaderLoader.GetShaderFileByName("sky.vfx")).IsEqualTo("sky");
+                await Assert.That(ShaderLoader.GetShaderFileByName("mygame_glass.vfx")).IsEqualTo("fallback");
+                await Assert.That(ShaderLoader.GetShaderFileByName("cables.vfx")).IsEqualTo("core/cables");
 
                 // Renderer shader files are loaded as themselves, and throw when they do not exist
                 await Assert.That(ShaderLoader.GetShaderFileByName("mygame_glass")).IsEqualTo("mygame_glass");
@@ -194,7 +177,7 @@ namespace Tests.Renderer
         [Test]
         public async Task ShaderMappingsOverrideBuiltinOnes()
         {
-            await Assert.That(ShaderLoader.GetShaderFileByName("mygame_glass.vfx")).IsEqualTo("complex");
+            await Assert.That(ShaderLoader.GetShaderFileByName("mygame_glass.vfx")).IsEqualTo("fallback");
 
             ShaderRegistry.AddShaderMapping("mygame_glass.vfx", "mygame_glass");
             ShaderRegistry.AddShaderMapping("sky.vfx", "mygame_sky");

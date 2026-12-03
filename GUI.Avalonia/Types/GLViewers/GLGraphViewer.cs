@@ -224,7 +224,7 @@ namespace GUI.Types.GLViewers
 
                 reduceButton.IsEnabled = false;
                 var previous = reduceButton.Content;
-                reduceButton.Content = "Working...";
+                reduceButton.Content = "Working…";
 
                 // Let the caption repaint before the work blocks the UI thread
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Background);
@@ -266,10 +266,7 @@ namespace GUI.Types.GLViewers
         {
             lastSearchResult = null;
 
-            if (searchBox != null)
-            {
-                searchBox.Text = string.Empty;
-            }
+            searchBox?.Text = string.Empty;
 
             View.SetSearchHighlight(null);
             View.ClearSelection();
@@ -283,15 +280,9 @@ namespace GUI.Types.GLViewers
                 View.StraightWires = openingStraightWires;
             }
 
-            if (stateMachinesCheckBox != null)
-            {
-                stateMachinesCheckBox.Checked = false;
-            }
+            stateMachinesCheckBox?.Checked = false;
 
-            if (parameterWiresCheckBox != null)
-            {
-                parameterWiresCheckBox.Checked = false;
-            }
+            parameterWiresCheckBox?.Checked = false;
 
             if (subtitleFilter != null)
             {
@@ -315,7 +306,9 @@ namespace GUI.Types.GLViewers
         protected virtual string BuildStatsText(int islandCount)
         {
             var islandSuffix = islandCount == 1 ? "island" : "islands";
-            var text = $"{View.NodeCount} nodes\n{View.WireCount} connections\n{islandCount} {islandSuffix}";
+            var nodeSuffix = View.NodeCount == 1 ? "node" : "nodes";
+            var wireSuffix = View.WireCount == 1 ? "connection" : "connections";
+            var text = $"{View.NodeCount} {nodeSuffix}\n{View.WireCount} {wireSuffix}\n{islandCount} {islandSuffix}";
             var (selfLoops, orphans) = View.CountSelfLoopsAndOrphans();
 
             if (selfLoops > 0)
@@ -375,7 +368,7 @@ namespace GUI.Types.GLViewers
             FocusNode(match);
         }
 
-        /// <summary>The declared rows whose colour something in the current graph draws.</summary>
+        /// <summary>Legend entries whose hue is used by a node, socket or wire of the current graph.</summary>
         private List<GraphLegendEntry> PresentLegendEntries()
         {
             HashSet<GraphHue> categories = [];
@@ -552,7 +545,7 @@ namespace GUI.Types.GLViewers
             }
         }
 
-        /// <summary>What double clicking a node does. Opens the asset the node references.</summary>
+        /// <summary>Opens the asset the node references when the node is double clicked.</summary>
         protected virtual void OnNodeDoubleClick(GraphNode node)
         {
             if (node.ExternalResourceName != null)
@@ -764,7 +757,7 @@ namespace GUI.Types.GLViewers
 
                 if (node.GroupPath != null)
                 {
-                    var groupName = node.GroupPath[(node.GroupPath.LastIndexOf('/') + 1)..];
+                    var groupName = node.GroupPath[(node.GroupPath.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
                     AddFilterAction(contextMenu, $"Isolate group '{groupName}'", () => View.Isolate(node, GraphIsolateMode.Group));
                 }
             }
@@ -781,8 +774,6 @@ namespace GUI.Types.GLViewers
 
         protected override void OnGLLoad()
         {
-            UseDefaultFramebuffer();
-
             // Set texture size to graph bounds for zoom calculations
             graphBounds = View.GetGraphBounds();
             OriginalWidth = (int)graphBounds.Width;
@@ -796,21 +787,24 @@ namespace GUI.Types.GLViewers
 
         protected override int GetRenderHash()
         {
-            Debug.Assert(MainFramebuffer != null);
+            Debug.Assert(Backbuffer != null);
 
             return HashCode.Combine(
                 GetCurrentPositionAndScale(),
                 View.VisualVersion,
-                MainFramebuffer.Width,
-                MainFramebuffer.Height,
+                Backbuffer.Width,
+                Backbuffer.Height,
                 needsFit);
         }
 
         protected override void RenderToFramebuffer()
         {
-            Debug.Assert(MainFramebuffer != null);
+            Debug.Assert(Backbuffer != null);
 
-            MainFramebuffer.Bind(FramebufferTarget.Framebuffer);
+            Backbuffer.Bind(FramebufferTarget.Framebuffer);
+
+            // Skia assumes the default clip origin
+            GL.ClipControl(ClipOrigin.LowerLeft, ClipDepthMode.ZeroToOne);
 
             if (grContext == null)
             {
@@ -825,7 +819,7 @@ namespace GUI.Types.GLViewers
                 grContext.ResetContext();
             }
 
-            var newSize = new SKSizeI(MainFramebuffer.Width, MainFramebuffer.Height);
+            var newSize = new SKSizeI(Backbuffer.Width, Backbuffer.Height);
 
             if (renderTarget == null || lastSize != newSize || !renderTarget.IsValid)
             {
@@ -848,7 +842,7 @@ namespace GUI.Types.GLViewers
                 renderTarget = new GRBackendRenderTarget(newSize.Width, newSize.Height, samples, 0, glInfo);
             }
 
-            surface ??= SKSurface.Create(grContext, renderTarget, GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888);
+            surface ??= SKSurface.Create(grContext, renderTarget, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888);
 
             var canvas = surface.Canvas;
 
@@ -898,8 +892,8 @@ namespace GUI.Types.GLViewers
             var visibleRect = new SKRect(
                 position.X / scale + graphBounds.Left,
                 position.Y / scale + graphBounds.Top,
-                (position.X + MainFramebuffer.Width) / scale + graphBounds.Left,
-                (position.Y + MainFramebuffer.Height) / scale + graphBounds.Top
+                (position.X + Backbuffer.Width) / scale + graphBounds.Left,
+                (position.Y + Backbuffer.Height) / scale + graphBounds.Top
             );
             visibleRect.Inflate(50f / scale, 50f / scale);
 
@@ -908,6 +902,10 @@ namespace GUI.Types.GLViewers
             canvas.Restore();
             canvas.Flush();
             grContext.Flush();
+
+            GL.ClipControl(ClipOrigin.UpperLeft, ClipDepthMode.ZeroToOne);
+
+            GraphicsContext.RenderState.Resync();
         }
 
         /// <summary>
@@ -996,7 +994,7 @@ namespace GUI.Types.GLViewers
         /// </summary>
         protected override void OnKeyDown(Keys keyData)
         {
-            if (keyData == (Keys.Control | Keys.D0) || keyData == (Keys.Control | Keys.NumPad0))
+            if (keyData is (Keys.Control | Keys.D0) or (Keys.Control | Keys.NumPad0))
             {
                 RefitToGraph();
                 return;
